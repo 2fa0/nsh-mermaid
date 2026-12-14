@@ -2,7 +2,7 @@
 name = "nsh-mermaid"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "Apache-2.0"
 description = "Native Mermaid diagram rendering for Native Shell (NSH) powered by Merman — zero WebView, zero Node.js."
 keywords = ["nsh", "nshm", "mermaid", "diagram", "svg"]
 categories = ["gui", "rendering", "visualization"]
