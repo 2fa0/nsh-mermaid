@@ -1,50 +1,33 @@
-use std::collections::VecDeque;
-use std::fmt;
-use std::sync::{Mutex, OnceLock};
+//! Thin, readable Mermaid rendering pipeline backed by Merman:
+//! `cache lookup -> source parsing with theme defaults -> merman SVG -> canvas polish -> style overrides -> base64 data URI`.
 
-use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
+use std::sync::OnceLock;
 
-const CACHE_CAPACITY: usize = 64;
+use svgtypes::Color;
 
-/// Built-in Mermaid theme presets supported by Merman.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum MermaidTheme {
-    #[default]
-    Default,
-    Dark,
-    Forest,
-    Neutral,
-    Base,
-}
+use merman::model::MermaidConfig;
+use merman::svg::SvgPipeline;
+use merman::{
+    LayoutBackend, OperationControl, PrepareSourceRequest, PreparedSource, Renderer, SvgRequest,
+};
 
-impl MermaidTheme {
-    /// Parses a theme string (case-insensitive), falling back to `Default`.
-    pub fn from_str_lossy(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "dark" => Self::Dark,
-            "forest" => Self::Forest,
-            "neutral" => Self::Neutral,
-            "base" => Self::Base,
-            _ => Self::Default,
-        }
-    }
-
-    /// Returns the Mermaid init directive theme identifier.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Dark => "dark",
-            Self::Forest => "forest",
-            Self::Neutral => "neutral",
-            Self::Base => "base",
-        }
-    }
-}
+use crate::cache;
+pub use crate::cache::clear_render_cache;
+pub use crate::error::RenderError;
+use crate::options::RenderOptions;
+use crate::preprocess::{
+    DiagramType, decode_mermaid_source, detect_diagram_type, normalize_flowchart_quotes,
+};
+use crate::svg::canvas::try_apply_svg_canvas;
+use crate::svg::{apply_svg_styles, encode_svg_data_uri, recolor_family_defaults};
+pub use crate::theme::MermaidTheme;
+use crate::theme::ResolvedPalette;
+use crate::theme::directive::render_config_json;
 
 /// Output of a headless Mermaid-to-SVG render.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedDiagram {
-    /// Raw SVG markup produced by Merman.
+    /// Raw SVG markup produced by Merman (with optional canvas padding, backdrop, and style overrides).
     pub svg: String,
     /// Base64-encoded `data:image/svg+xml;base64,...` URI suitable for NSH `<Image>`.
     pub data_uri: String,
@@ -54,38 +37,7 @@ pub struct RenderedDiagram {
     pub height: f32,
 }
 
-/// Errors that can occur while rendering a Mermaid diagram.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RenderError {
-    EmptySource,
-    NoDiagramDetected,
-    Engine(String),
-}
-
-impl fmt::Display for RenderError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptySource => write!(f, "Mermaid source is empty"),
-            Self::NoDiagramDetected => write!(f, "Source did not contain a recognizable Mermaid diagram"),
-            Self::Engine(msg) => write!(f, "Merman render error: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for RenderError {}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct CacheKey {
-    source: String,
-    theme: MermaidTheme,
-}
-
-fn cache() -> &'static Mutex<VecDeque<(CacheKey, RenderedDiagram)>> {
-    static CACHE: OnceLock<Mutex<VecDeque<(CacheKey, RenderedDiagram)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(CACHE_CAPACITY)))
-}
-
-fn renderer() -> &'static Renderer {
+pub(crate) fn renderer() -> &'static Renderer {
     static RENDERER: OnceLock<Renderer> = OnceLock::new();
     RENDERER.get_or_init(|| {
         #[cfg(feature = "fast")]
@@ -99,69 +51,123 @@ fn renderer() -> &'static Renderer {
     })
 }
 
-/// Renders Mermaid source to SVG and a base64 `data:` URI, using an in-memory LRU cache.
-pub fn render_mermaid_svg(
+/// Renders Mermaid source to SVG and a base64 `data:` URI using full [`RenderOptions`]
+/// and the in-memory LRU cache.
+pub fn render_mermaid(
     source: &str,
-    theme: MermaidTheme,
+    options: &RenderOptions,
 ) -> Result<RenderedDiagram, RenderError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err(RenderError::EmptySource);
     }
 
-    let key = CacheKey {
-        source: trimmed.to_owned(),
-        theme,
-    };
-
-    if let Ok(mut guard) = cache().lock() {
-        if let Some(pos) = guard.iter().position(|(k, _)| *k == key) {
-            if let Some(entry) = guard.remove(pos) {
-                let result = entry.1.clone();
-                guard.push_back(entry);
-                return Ok(result);
-            }
-        }
+    if let Some(hit) = cache::get(trimmed, options) {
+        return Ok(hit);
     }
 
-    let rendered = render_mermaid_svg_uncached(trimmed, theme)?;
-
-    if let Ok(mut guard) = cache().lock() {
-        if guard.len() >= CACHE_CAPACITY {
-            guard.pop_front();
-        }
-        guard.push_back((key, rendered.clone()));
-    }
-
+    let rendered = render_mermaid_uncached(trimmed, options)?;
+    cache::insert(trimmed, options, rendered.clone());
     Ok(rendered)
 }
 
-/// Renders Mermaid source to SVG without consulting or populating the LRU cache.
-pub fn render_mermaid_svg_uncached(
+/// Renders Mermaid source to SVG using full [`RenderOptions`] without consulting or populating the cache.
+pub fn render_mermaid_uncached(
     source: &str,
-    theme: MermaidTheme,
+    options: &RenderOptions,
 ) -> Result<RenderedDiagram, RenderError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err(RenderError::EmptySource);
     }
 
-    let prepared = prepare_source(trimmed, theme);
-    let output = renderer()
-        .render(RenderRequest::svg(
-            &prepared,
-            OperationControl::new(),
-            SvgRequest::default(),
-        ))
-        .map_err(|err| RenderError::Engine(err.to_string()))?;
-
-    let RenderOutput::Svg(Some(svg_output)) = output else {
-        return Err(RenderError::NoDiagramDetected);
+    let palette = options.resolved_palette();
+    let family = detect_diagram_type(trimmed);
+    let use_dagre = family == DiagramType::Flowchart
+        && [options.node_spacing, options.layer_spacing]
+            .into_iter()
+            .flatten()
+            .any(|spacing| spacing.is_finite() && spacing > 0.0);
+    let configured = renderer_with_defaults(options, palette.as_ref(), family, use_dagre)?;
+    let mut engine = configured.as_ref().unwrap_or_else(|| renderer());
+    let prepare = |source: &str| prepare_svg(engine, source);
+    let mut rendered_source = normalize_flowchart_quotes(trimmed, family);
+    let mut prepared = match prepare(&rendered_source) {
+        Ok(prepared) => prepared,
+        Err(original) => {
+            let decoded = decode_mermaid_source(&rendered_source, family);
+            if decoded == rendered_source {
+                return Err(original);
+            }
+            rendered_source = std::borrow::Cow::Owned(decoded);
+            prepare(&rendered_source).map_err(|_| original)?
+        }
     };
 
-    let svg = svg_output.svg().to_owned();
-    let (width, height) = extract_svg_dimensions(&svg).unwrap_or((640.0, 360.0));
-    let data_uri = format!("data:image/svg+xml;base64,{}", encode_base64(svg.as_bytes()));
+    // A source-owned theme selects its own colors. Keep host font/layout defaults.
+    let source_theme;
+    if palette.is_some()
+        && prepared.metadata().config.get_str("theme").is_some()
+        && prepared.metadata().effective_config.get_str("theme") != Some("base")
+    {
+        let mut source_options = options.clone();
+        source_options.theme = MermaidTheme::Default;
+        source_theme = renderer_with_defaults(&source_options, None, family, use_dagre)?;
+        engine = source_theme.as_ref().unwrap_or_else(|| renderer());
+        prepared = prepare_svg(engine, &rendered_source)?;
+    }
+
+    // NSH rasterizes with resvg, which drops HTML labels in foreignObject.
+    let request = SvgRequest::default().with_pipeline(SvgPipeline::resvg_safe());
+    #[cfg(feature = "fast")]
+    let request = if !use_dagre && prepared.metadata().config.get("flowchart").is_none() {
+        request
+            .with_auto_output_profile()
+            .with_preferred_shoal_layout()
+    } else {
+        request
+    };
+    let svg = engine
+        .render_prepared_svg_data(&prepared, request, OperationControl::new())
+        .map_err(|err| RenderError::Engine(err.to_string()))?;
+
+    let config = &prepared.metadata().effective_config;
+    let uses_palette = palette.is_some() && config.get_str("theme") == Some("base");
+    let background = (!options.transparent).then(|| {
+        let fallback = match palette.as_ref().filter(|_| uses_palette) {
+            Some(palette) => palette.bg.as_str(),
+            None if config.get_str("theme") == Some("dark")
+                || config.get_bool("themeVariables.darkMode") == Some(true) =>
+            {
+                "#333333"
+            }
+            None => "#ffffff",
+        };
+        opaque_background(config.get_str("themeVariables.background"), fallback)
+    });
+    let svg = if let Some(palette) = palette.as_ref().filter(|_| uses_palette) {
+        recolor_family_defaults(
+            &svg,
+            detect_diagram_type(&rendered_source),
+            palette,
+            &rendered_source,
+        )
+    } else {
+        svg
+    };
+
+    let padding = options.effective_padding(palette.is_some());
+    let (svg, width, height) = try_apply_svg_canvas(&svg, background.as_deref(), padding)
+        .ok_or_else(|| {
+            RenderError::Engine("Canvas padding produces non-finite SVG dimensions".into())
+        })?;
+    let mut style = options.svg_style.clone();
+    // XY chart font sizes are already resolved per role during layout.
+    if family == DiagramType::XYChart {
+        style.font_size = None;
+    }
+    let svg = apply_svg_styles(&svg, &style);
+    let data_uri = encode_svg_data_uri(&svg);
 
     Ok(RenderedDiagram {
         svg,
@@ -171,145 +177,112 @@ pub fn render_mermaid_svg_uncached(
     })
 }
 
-/// Clears all entries from the in-memory diagram render cache.
-pub fn clear_render_cache() {
-    if let Ok(mut guard) = cache().lock() {
-        guard.clear();
-    }
+fn opaque_background(color: Option<&str>, fallback: &str) -> String {
+    let Some(color) = color.and_then(|value| value.trim().parse::<Color>().ok()) else {
+        return fallback.to_owned();
+    };
+    let base = fallback
+        .parse::<Color>()
+        .unwrap_or_else(|_| Color::new_rgb(255, 255, 255));
+    let alpha = u32::from(color.alpha);
+    let blend =
+        |fg: u8, bg: u8| (u32::from(fg) * alpha + u32::from(bg) * (255 - alpha) + 127) / 255;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        blend(color.red, base.red),
+        blend(color.green, base.green),
+        blend(color.blue, base.blue),
+    )
 }
 
-/// Prepends a Mermaid `%%{init: {'theme': '...'}}%%` directive when a non-default
-/// theme is requested and the source does not already define an init block.
-pub(crate) fn prepare_source(source: &str, theme: MermaidTheme) -> String {
-    if theme == MermaidTheme::Default || source.contains("%%{init:") {
-        return source.to_owned();
-    }
-    format!("%%{{init: {{'theme': '{}'}}}}%%\n{}", theme.as_str(), source)
+fn prepare_svg(renderer: &Renderer, source: &str) -> Result<PreparedSource, RenderError> {
+    renderer
+        .prepare_source(PrepareSourceRequest::new(source, OperationControl::new()))
+        .map_err(|err| match err {
+            merman::RenderError::NoDiagram => RenderError::NoDiagramDetected,
+            err => RenderError::Engine(err.to_string()),
+        })?
+        .ok_or(RenderError::NoDiagramDetected)
 }
 
-/// Extracts `(width, height)` from the opening `<svg ...>` tag's `viewBox` or
-/// explicit `width` / `height` attributes.
-pub(crate) fn extract_svg_dimensions(svg: &str) -> Option<(f32, f32)> {
-    let start = svg.find("<svg")?;
-    let end = svg[start..].find('>')? + start;
-    let tag = &svg[start..=end];
+fn renderer_with_defaults(
+    options: &RenderOptions,
+    palette: Option<&ResolvedPalette>,
+    family: DiagramType,
+    use_dagre: bool,
+) -> Result<Option<Renderer>, RenderError> {
+    let font_size = options
+        .svg_style
+        .font_size
+        .filter(|size| size.is_finite() && *size > 0.0);
+    let theme_defaults = render_config_json(options, palette);
+    if theme_defaults.is_none() && font_size.is_none() && !use_dagre {
+        return Ok(None);
+    }
 
-    if let Some(vb) = extract_attr(tag, "viewBox") {
-        let nums: Vec<f32> = vb
-            .split(|c: char| c.is_ascii_whitespace() || c == ',')
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<f32>().ok())
-            .collect();
-        if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
-            return Some((nums[2], nums[3]));
+    let mut defaults = match theme_defaults {
+        Some(json) => MermaidConfig::from_value(
+            serde_json::from_str(&json).map_err(|err| RenderError::Engine(err.to_string()))?,
+        ),
+        None => MermaidConfig::empty_object(),
+    };
+    if let Some(size) = font_size {
+        defaults.set_value("fontSize", serde_json::json!(size));
+        defaults.set_value(
+            "themeVariables.fontSize",
+            serde_json::json!(format!("{size}px")),
+        );
+        let font_paths: &[&str] = match family {
+            DiagramType::XYChart => &[
+                "xyChart.titleFontSize",
+                "xyChart.legendFontSize",
+                "xyChart.xAxis.titleFontSize",
+                "xyChart.xAxis.labelFontSize",
+                "xyChart.yAxis.titleFontSize",
+                "xyChart.yAxis.labelFontSize",
+            ],
+            DiagramType::Gantt => &["gantt.fontSize", "gantt.sectionFontSize"],
+            _ => &[],
+        };
+        for path in font_paths {
+            defaults.set_value(path, serde_json::json!(size));
+        }
+        if family == DiagramType::Gantt && size > 20.0 {
+            defaults.set_value("gantt.barHeight", serde_json::json!(size));
         }
     }
 
-    let w = extract_attr(tag, "width").and_then(parse_svg_length);
-    let h = extract_attr(tag, "height").and_then(parse_svg_length);
-    match (w, h) {
-        (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((w, h)),
-        _ => None,
-    }
+    let builder = Renderer::builder().with_site_config(defaults);
+    // The default flowchart layout uses fixed spacing in Merman 0.12.4.
+    // A source-owned backend still takes precedence over this site default.
+    let builder = if use_dagre {
+        builder.with_default_layout(LayoutBackend::Dagre)
+    } else {
+        builder
+    };
+    builder
+        .build()
+        .map(Some)
+        .map_err(|err| RenderError::Engine(err.to_string()))
 }
 
-fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let needle = format!("{name}=");
-    let idx = tag.find(&needle)? + needle.len();
-    let rest = tag[idx..].trim_start();
-    let quote = rest.as_bytes().first().copied()?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
-    }
-    let inner = &rest[1..];
-    let end = inner.find(quote as char)?;
-    Some(&inner[..end])
+/// Convenience wrapper rendering with a [`MermaidTheme`] preset and default options (cached).
+pub fn render_mermaid_svg(
+    source: &str,
+    theme: MermaidTheme,
+) -> Result<RenderedDiagram, RenderError> {
+    render_mermaid(source, &preset_options(theme))
 }
 
-fn parse_svg_length(raw: &str) -> Option<f32> {
-    let trimmed = raw.trim();
-    if trimmed.ends_with('%') {
-        return None;
-    }
-    let numeric = trimmed
-        .trim_end_matches("px")
-        .trim_end_matches("pt")
-        .trim();
-    numeric.parse::<f32>().ok()
+/// Convenience wrapper rendering with a [`MermaidTheme`] preset without consulting the cache.
+pub fn render_mermaid_svg_uncached(
+    source: &str,
+    theme: MermaidTheme,
+) -> Result<RenderedDiagram, RenderError> {
+    render_mermaid_uncached(source, &preset_options(theme))
 }
 
-/// Minimal zero-dependency RFC 4648 base64 encoder for SVG `data:` URIs.
-pub(crate) fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-
-    let mut i = 0;
-    while i + 3 <= input.len() {
-        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push(TABLE[(n & 0x3f) as usize] as char);
-        i += 3;
-    }
-
-    let rem = input.len() - i;
-    if rem == 1 {
-        let n = (input[i] as u32) << 16;
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push('=');
-        out.push('=');
-    } else if rem == 2 {
-        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        out.push('=');
-    }
-
-    out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_viewbox_dimensions() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420.5 180"><g/></svg>"#;
-        assert_eq!(extract_svg_dimensions(svg), Some((420.5, 180.0)));
-    }
-
-    #[test]
-    fn falls_back_to_width_height_attributes() {
-        let svg = r#"<svg width="320px" height="240px"></svg>"#;
-        assert_eq!(extract_svg_dimensions(svg), Some((320.0, 240.0)));
-    }
-
-    #[test]
-    fn ignores_percentage_dimensions() {
-        let svg = r#"<svg width="100%" height="100%"></svg>"#;
-        assert_eq!(extract_svg_dimensions(svg), None);
-    }
-
-    #[test]
-    fn injects_theme_directive_once() {
-        let src = "flowchart LR\n  A --> B";
-        assert_eq!(
-            prepare_source(src, MermaidTheme::Dark),
-            "%%{init: {'theme': 'dark'}}%%\nflowchart LR\n  A --> B"
-        );
-        let custom = "%%{init: {'theme': 'forest'}}%%\nflowchart LR\n  A --> B";
-        assert_eq!(prepare_source(custom, MermaidTheme::Dark), custom);
-    }
-
-    #[test]
-    fn encodes_base64_correctly() {
-        assert_eq!(encode_base64(b""), "");
-        assert_eq!(encode_base64(b"f"), "Zg==");
-        assert_eq!(encode_base64(b"fo"), "Zm8=");
-        assert_eq!(encode_base64(b"foo"), "Zm9v");
-        assert_eq!(encode_base64(b"<svg/>"), "PHN2Zy8+");
-    }
+fn preset_options(theme: MermaidTheme) -> RenderOptions {
+    // Keep the legacy presets' canvas behavior for the convenience API.
+    RenderOptions::with_theme(theme).transparent(!theme.resolve(false).is_beautiful_theme())
 }

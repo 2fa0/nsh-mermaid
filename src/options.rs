@@ -1,0 +1,345 @@
+//! Rendering options builder modeled after `beautiful-mermaid`'s `RenderOptions`,
+//! extended with typed [`SvgStyleOptions`] overrides for `resvg` polish.
+
+use crate::svg::SvgStyleOptions;
+use crate::theme::{DiagramColors, MermaidTheme, ResolvedPalette};
+
+/// Default diagram canvas padding (in logical points) applied around `beautiful-mermaid` themes.
+pub const DEFAULT_PADDING: f32 = 16.0;
+
+/// Options controlling Mermaid diagram rendering.
+///
+/// Headless rendering has no host appearance signal: if `theme` is [`MermaidTheme::Auto`],
+/// it defaults to light mode (`TokyoNightLight`) unless resolved explicitly with
+/// [`RenderOptions::resolve_theme`] or [`RenderOptions::resolve_theme_with`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderOptions {
+    /// Built-in theme preset (`Auto`, any of the 15 `beautiful-mermaid` themes, or 5 classic Mermaid themes).
+    pub theme: MermaidTheme,
+    /// Palette overrides. Unset slots inherit from the resolved theme.
+    pub colors: Option<DiagramColors>,
+    /// Optional font family override (e.g. `"Inter, sans-serif"`).
+    pub font: Option<String>,
+    /// When `true`, omits the opaque `<rect>` canvas backdrop so the diagram blends into its host UI.
+    pub transparent: bool,
+    /// Extra margin in logical points added around the SVG `viewBox` (defaults to `16.0` for
+    /// `beautiful-mermaid` / custom color renders, `0.0` for legacy Mermaid presets unless set).
+    pub padding: Option<f32>,
+    /// Optional horizontal spacing between sibling nodes (mirrors `beautiful-mermaid`'s `nodeSpacing`).
+    pub node_spacing: Option<f32>,
+    /// Optional vertical spacing between layers/ranks (mirrors `beautiful-mermaid`'s `layerSpacing`).
+    pub layer_spacing: Option<f32>,
+    /// Custom SVG style overrides (`custom_css`, `stroke_width`, `border_radius`, `font_size`, etc.).
+    pub svg_style: SvgStyleOptions,
+}
+
+/// Optional per-request overrides applied onto a [`RenderOptions`] via
+/// [`RenderOptions::with_overrides`]. Shared by UI component props and CLI payloads.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RenderOptionOverrides {
+    pub bg: Option<String>,
+    pub fg: Option<String>,
+    pub line: Option<String>,
+    pub accent: Option<String>,
+    pub muted: Option<String>,
+    pub surface: Option<String>,
+    pub border: Option<String>,
+    pub font: Option<String>,
+    pub padding: Option<f32>,
+    pub node_spacing: Option<f32>,
+    pub layer_spacing: Option<f32>,
+    pub custom_css: Option<String>,
+    pub stroke_width: Option<f32>,
+    pub border_radius: Option<f32>,
+    pub font_size: Option<f32>,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            theme: MermaidTheme::Auto,
+            colors: None,
+            font: None,
+            transparent: false,
+            padding: None,
+            node_spacing: None,
+            layer_spacing: None,
+            svg_style: SvgStyleOptions::default(),
+        }
+    }
+}
+
+impl RenderOptions {
+    /// Creates options starting from a built-in [`MermaidTheme`] preset.
+    pub fn with_theme(theme: MermaidTheme) -> Self {
+        Self {
+            theme,
+            ..Self::default()
+        }
+    }
+
+    /// Resolves [`MermaidTheme::Auto`] against an explicit `dark` flag (`TokyoNight` / `TokyoNightLight`).
+    /// Explicit themes are left unchanged.
+    pub fn resolve_theme(mut self, dark: bool) -> Self {
+        self.theme = self.theme.resolve(dark);
+        self
+    }
+
+    /// Resolves [`MermaidTheme::Auto`] against an explicit `dark` flag using custom light/dark presets.
+    /// Explicit themes are left unchanged.
+    pub fn resolve_theme_with(
+        mut self,
+        dark: bool,
+        light: MermaidTheme,
+        dark_theme: MermaidTheme,
+    ) -> Self {
+        self.theme = self.theme.resolve_with(dark, light, dark_theme);
+        self
+    }
+
+    /// Creates Mono Mode options from just background and foreground hex colors.
+    pub fn mono(bg: impl Into<String>, fg: impl Into<String>) -> Self {
+        Self {
+            theme: MermaidTheme::Base,
+            colors: Some(DiagramColors::mono(bg, fg)),
+            ..Self::default()
+        }
+    }
+
+    /// Replaces the preset with a custom [`DiagramColors`] palette based on Mermaid's base theme.
+    pub fn colors(mut self, colors: DiagramColors) -> Self {
+        self.theme = MermaidTheme::Base;
+        self.colors = Some(colors);
+        self
+    }
+
+    /// Sets a custom font family.
+    pub fn font(mut self, font: impl Into<String>) -> Self {
+        self.font = Some(font.into());
+        self
+    }
+
+    /// Toggles transparent background mode (omits the solid `<rect>` backdrop).
+    pub fn transparent(mut self, transparent: bool) -> Self {
+        self.transparent = transparent;
+        self
+    }
+
+    /// Sets explicit canvas padding around the diagram `viewBox` in logical points.
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.padding = Some(padding.max(0.0));
+        self
+    }
+
+    /// Sets horizontal spacing between sibling nodes.
+    pub fn node_spacing(mut self, spacing: f32) -> Self {
+        self.node_spacing = Some(spacing.max(0.0));
+        self
+    }
+
+    /// Sets vertical spacing between diagram layers / ranks.
+    pub fn layer_spacing(mut self, spacing: f32) -> Self {
+        self.layer_spacing = Some(spacing.max(0.0));
+        self
+    }
+
+    /// Replaces the entire [`SvgStyleOptions`] configuration.
+    pub fn svg_style(mut self, style: SvgStyleOptions) -> Self {
+        self.svg_style = style;
+        self
+    }
+
+    /// Injects custom CSS rules into the rendered SVG `<style>` block.
+    pub fn custom_css(mut self, css: impl Into<String>) -> Self {
+        self.svg_style.custom_css = Some(css.into());
+        self
+    }
+
+    /// Overrides stroke width (in px) for edges and shapes.
+    pub fn stroke_width(mut self, width: f32) -> Self {
+        self.svg_style.stroke_width = Some(width.max(0.0));
+        self
+    }
+
+    /// Overrides node rectangle corner radius (`rx`/`ry`, in px).
+    pub fn border_radius(mut self, radius: f32) -> Self {
+        self.svg_style.border_radius = Some(radius.max(0.0));
+        self
+    }
+
+    /// Overrides diagram label font size (in px).
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.svg_style.font_size = Some(size.max(1.0));
+        self
+    }
+
+    /// Applies individual optional color overrides (e.g. from component props) onto the active theme.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_color_overrides(
+        mut self,
+        bg: Option<String>,
+        fg: Option<String>,
+        line: Option<String>,
+        accent: Option<String>,
+        muted: Option<String>,
+        surface: Option<String>,
+        border: Option<String>,
+    ) -> Self {
+        let has_any = bg.is_some()
+            || fg.is_some()
+            || line.is_some()
+            || accent.is_some()
+            || muted.is_some()
+            || surface.is_some()
+            || border.is_some();
+
+        if !has_any {
+            return self;
+        }
+
+        let mut base = self
+            .colors
+            .take()
+            .unwrap_or_else(|| DiagramColors::mono("", ""));
+        if let Some(v) = bg {
+            base.bg = v;
+        }
+        if let Some(v) = fg {
+            base.fg = v;
+        }
+        if line.is_some() {
+            base.line = line;
+        }
+        if accent.is_some() {
+            base.accent = accent;
+        }
+        if muted.is_some() {
+            base.muted = muted;
+        }
+        if surface.is_some() {
+            base.surface = surface;
+        }
+        if border.is_some() {
+            base.border = border;
+        }
+
+        self.colors = Some(base);
+        self
+    }
+
+    /// Applies a structured set of optional overrides (colors, font, spacing, padding,
+    /// and SVG styles) in a single call — useful for component props and JSON/CLI payloads.
+    pub fn with_overrides(mut self, overrides: RenderOptionOverrides) -> Self {
+        self = self.with_color_overrides(
+            overrides.bg,
+            overrides.fg,
+            overrides.line,
+            overrides.accent,
+            overrides.muted,
+            overrides.surface,
+            overrides.border,
+        );
+        if let Some(font) = overrides.font {
+            self = self.font(font);
+        }
+        if let Some(padding) = overrides.padding {
+            self = self.padding(padding);
+        }
+        if let Some(ns) = overrides.node_spacing {
+            self = self.node_spacing(ns);
+        }
+        if let Some(ls) = overrides.layer_spacing {
+            self = self.layer_spacing(ls);
+        }
+        if let Some(css) = overrides.custom_css {
+            self = self.custom_css(css);
+        }
+        if let Some(sw) = overrides.stroke_width {
+            self = self.stroke_width(sw);
+        }
+        if let Some(br) = overrides.border_radius {
+            self = self.border_radius(br);
+        }
+        if let Some(fs) = overrides.font_size {
+            self = self.font_size(fs);
+        }
+        self
+    }
+
+    /// Resolves the active [`ResolvedPalette`] if using a `beautiful-mermaid` preset or custom colors.
+    /// Unresolved [`MermaidTheme::Auto`] defaults to `TokyoNightLight` in headless mode.
+    pub fn resolved_palette(&self) -> Option<ResolvedPalette> {
+        let effective_theme = self.theme.resolve(false);
+        let theme_colors = effective_theme.colors();
+        let Some(colors) = self.colors.as_ref() else {
+            return theme_colors.map(|colors| colors.resolve());
+        };
+
+        let defaults = theme_colors.unwrap_or_else(|| {
+            if effective_theme.is_dark() {
+                DiagramColors::mono("#18181B", "#FAFAFA")
+            } else {
+                DiagramColors::mono("#FFFFFF", "#27272A")
+            }
+        });
+        let mut merged = colors.clone();
+        if merged.bg.trim().is_empty() {
+            merged.bg = defaults.bg;
+        }
+        if merged.fg.trim().is_empty() {
+            merged.fg = defaults.fg;
+        }
+        merged.line = merged.line.or(defaults.line);
+        merged.accent = merged.accent.or(defaults.accent);
+        merged.muted = merged.muted.or(defaults.muted);
+        merged.surface = merged.surface.or(defaults.surface);
+        merged.border = merged.border.or(defaults.border);
+        Some(merged.resolve())
+    }
+
+    /// Computes effective canvas padding in logical points.
+    pub(crate) fn effective_padding(&self, has_palette: bool) -> f32 {
+        match self.padding {
+            Some(p) if p.is_finite() && p >= 0.0 => p,
+            _ if has_palette => DEFAULT_PADDING,
+            _ => 0.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color_overrides_merge_cleanly_over_active_theme() {
+        let opts = RenderOptions::with_theme(MermaidTheme::TokyoNight).with_color_overrides(
+            None,
+            None,
+            None,
+            Some("#ff00ff".into()),
+            None,
+            None,
+            None,
+        );
+        let p = opts.resolved_palette().expect("palette resolved");
+        assert_eq!(p.bg, "#1a1b26");
+        assert_eq!(p.accent, "#ff00ff");
+    }
+
+    #[test]
+    fn effective_padding_clamps_invalid_values_and_honors_explicit_zero() {
+        let default_beautiful = RenderOptions::with_theme(MermaidTheme::ZincLight);
+        assert_eq!(default_beautiful.effective_padding(true), DEFAULT_PADDING);
+        assert_eq!(default_beautiful.effective_padding(false), 0.0);
+
+        let zero_pad = RenderOptions::with_theme(MermaidTheme::ZincLight).padding(0.0);
+        assert_eq!(zero_pad.effective_padding(true), 0.0);
+
+        let nan_pad = RenderOptions {
+            padding: Some(f32::NAN),
+            ..Default::default()
+        };
+        assert_eq!(nan_pad.effective_padding(true), DEFAULT_PADDING);
+    }
+}

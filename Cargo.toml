@@ -13,7 +13,18 @@ default = ["nsh", "fast"]
 nsh = ["dep:nsh-core"]
 # Use Merman's Auto fast mode (compact SVG fast path with automatic Mermaid v12 parity fallback).
 fast = []
+# Enable the standalone JSON/NDJSON CLI renderer binary (zero NSH runtime dependency).
+cli = ["dep:serde"]
+
+[[bin]]
+name = "nsh-mermaid-cli"
+path = "src/bin/nsh-mermaid-cli.rs"
+required-features = ["cli"]
 
 [dependencies]
-merman = "0.12.4"
+merman = { version = "0.12.4", features = ["ascii"] }
 nsh-core = { version = "0.9", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = "1"
+quick-xml = "0.42"
+svgtypes = "0.16"
