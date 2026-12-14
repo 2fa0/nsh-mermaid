@@ -3,7 +3,7 @@ use nsh_core::prelude::*;
 use crate::engine::{MermaidTheme, render_mermaid_svg};
 
 /// Props for [`MermaidView`], shared across Rust and TSX callers.
-#[derive(Props)]
+#[derive(Debug, Clone, PartialEq, Props)]
 pub struct MermaidViewProps {
     /// Mermaid diagram source text (e.g. `flowchart TD\nA --> B`).
     pub code: Prop<String>,
@@ -40,12 +40,12 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                 .w(px(w))
                 .h(px(h))
                 .label(label)
-                .into_any_element()
+                .into_element()
         }
         Err(err) => view()
             .p_3()
             .rounded_md()
             .child(text(format!("Mermaid render error: {err}")))
-            .into_any_element(),
+            .into_element(),
     }))
 }
