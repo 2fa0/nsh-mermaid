@@ -1,0 +1,8 @@
+/target
+/.nsh
+/examples/demo/.nsh
+/examples/demo/nsh.lock
+/examples/demo/node_modules
+.DS_Store
+*.swp
+*.swo

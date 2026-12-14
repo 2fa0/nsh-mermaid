@@ -1,0 +1,19 @@
+[package]
+name = "nsh-mermaid"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Native Mermaid diagram rendering for Native Shell (NSH) powered by Merman — zero WebView, zero Node.js."
+keywords = ["nsh", "nshm", "mermaid", "diagram", "svg"]
+categories = ["gui", "rendering", "visualization"]
+
+[features]
+default = ["nsh", "fast"]
+# Enable NSH native module & MermaidView component bindings.
+nsh = ["dep:nsh-core"]
+# Use Merman's Auto fast mode (compact SVG fast path with automatic Mermaid v12 parity fallback).
+fast = []
+
+[dependencies]
+merman = "0.12.4"
+nsh-core = { version = "0.9", optional = true }
