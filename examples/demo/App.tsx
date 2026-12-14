@@ -1,6 +1,11 @@
 import { mount, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { MermaidDiagram, type MermaidThemeName } from "nsh-mermaid/tsx";
+import {
+  BEAUTIFUL_THEMES,
+  MermaidDiagram,
+  type DiagramColors,
+  type MermaidThemeName,
+} from "nsh-mermaid/tsx";
 
 interface Sample {
   id: string;
@@ -14,8 +19,8 @@ const SAMPLES: Sample[] = [
     label: "Flowchart",
     code: `flowchart TD
   A[Markdown Fence] --> B[nsh-mermaid nshm]
-  B --> C[Merman Rust Engine]
-  C --> D[Base64 SVG Data URI]
+  B --> C[Two-Color sRGB Palette]
+  C --> D[Merman Rust Engine]
   D --> E[Native resvg Image]`,
   },
   {
@@ -25,9 +30,9 @@ const SAMPLES: Sample[] = [
   participant App as NSH TSX App
   participant Ext as nsh-mermaid (Rust)
   participant Engine as Merman
-  App->>Ext: <MermaidView code theme />
+  App->>Ext: <MermaidDiagram theme colors />
   Ext->>Engine: RenderRequest::svg
-  Engine-->>Ext: SVG + ViewBox
+  Engine-->>Ext: SVG + ViewBox + Backdrop
   Ext-->>App: Native <Image> (resvg)`,
   },
   {
@@ -35,7 +40,7 @@ const SAMPLES: Sample[] = [
     label: "State",
     code: `stateDiagram-v2
   [*] --> Idle
-  Idle --> Parsing: code changed
+  Idle --> Parsing: code or theme changed
   Parsing --> Cached: SVG ready
   Cached --> Idle: cache hit`,
   },
@@ -43,19 +48,18 @@ const SAMPLES: Sample[] = [
     id: "class",
     label: "Class",
     code: `classDiagram
-  class MermaidView {
-    +String code
-    +String theme
-    +Option~f32~ width
-    +Option~f32~ height
+  class DiagramColors {
+    +String bg
+    +String fg
+    +Option~String~ accent
+    +Option~String~ line
   }
-  class RenderedDiagram {
-    +String svg
-    +String data_uri
-    +f32 width
-    +f32 height
+  class RenderOptions {
+    +MermaidTheme theme
+    +bool transparent
+    +Option~f32~ padding
   }
-  MermaidView --> RenderedDiagram : renders`,
+  RenderOptions --> DiagramColors : resolves`,
   },
   {
     id: "er",
@@ -66,16 +70,24 @@ const SAMPLES: Sample[] = [
   CACHE_ENTRY {
     string source
     string theme
+    bool transparent
     string data_uri
   }`,
   },
 ];
 
-const THEMES: MermaidThemeName[] = ["auto", "default", "dark", "forest", "neutral"];
+const THEMES: MermaidThemeName[] = ["auto", ...BEAUTIFUL_THEMES];
+
+const MONO_PRESET: DiagramColors = {
+  bg: "#0a1628",
+  fg: "#60a5fa",
+};
 
 function App() {
   const selectedId = signal(SAMPLES[0].id);
   const selectedTheme = signal<MermaidThemeName>("auto");
+  const transparent = signal(false);
+  const useMonoOverride = signal(false);
 
   const currentSample = () => SAMPLES.find((s) => s.id === selectedId()) ?? SAMPLES[0];
 
@@ -84,7 +96,7 @@ function App() {
       <View class="gap-1">
         <Text class="text-xl font-semibold text-foreground">nsh-mermaid</Text>
         <Text class="text-sm text-muted-foreground">
-          Native Mermaid diagrams in NSH powered by Merman — zero WebView
+          Native Mermaid diagrams in NSH with beautiful-mermaid theming — zero WebView
         </Text>
       </View>
 
@@ -92,18 +104,19 @@ function App() {
         {SAMPLES.map((sample) => (
           <Button
             onPress={() => selectedId.set(sample.id)}
-            class={() =>
-              selectedId() === sample.id
-                ? "px-3 py-1.5 rounded-lg bg-primary"
-                : "px-3 py-1.5 rounded-lg bg-secondary"
-            }
+            class="px-3 py-1.5 rounded-lg"
+            classList={{
+              "bg-primary": selectedId() === sample.id,
+              "bg-secondary": selectedId() !== sample.id,
+            }}
           >
             <Text
-              class={() =>
-                selectedId() === sample.id
-                  ? "text-sm font-medium text-primary-foreground"
-                  : "text-sm text-secondary-foreground"
-              }
+              class="text-sm"
+              classList={{
+                "font-medium": selectedId() === sample.id,
+                "text-primary-foreground": selectedId() === sample.id,
+                "text-secondary-foreground": selectedId() !== sample.id,
+              }}
             >
               {sample.label}
             </Text>
@@ -115,20 +128,48 @@ function App() {
         <Text class="text-xs text-muted-foreground">Theme:</Text>
         {THEMES.map((t) => (
           <Button
-            onPress={() => selectedTheme.set(t)}
-            class={() =>
-              selectedTheme() === t
-                ? "px-2.5 py-1 rounded-md bg-accent border border-border"
-                : "px-2.5 py-1 rounded-md border border-border"
-            }
+            onPress={() => {
+              useMonoOverride.set(false);
+              selectedTheme.set(t);
+            }}
+            class="px-2.5 py-1 rounded-md border border-border"
+            classList={{ "bg-accent": !useMonoOverride() && selectedTheme() === t }}
           >
             <Text class="text-xs text-foreground">{t}</Text>
           </Button>
         ))}
       </View>
 
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Button
+          onPress={() => transparent.set(!transparent())}
+          class="px-2.5 py-1 rounded-md border border-border"
+          classList={{ "bg-accent": transparent() }}
+        >
+          <Text class="text-xs text-foreground">
+            {() => (transparent() ? "Transparent: ON" : "Transparent: OFF")}
+          </Text>
+        </Button>
+
+        <Button
+          onPress={() => useMonoOverride.set(!useMonoOverride())}
+          class="px-2.5 py-1 rounded-md border border-border"
+          classList={{ "bg-accent": useMonoOverride() }}
+        >
+          <Text class="text-xs text-foreground">
+            {() => (useMonoOverride() ? "Mono Mode (#0a1628 / #60a5fa): ON" : "Try Mono Mode")}
+          </Text>
+        </Button>
+      </View>
+
       <Scroll class="flex-1 rounded-xl border border-border bg-card p-4">
-        <MermaidDiagram code={currentSample().code} theme={selectedTheme()} />
+        <MermaidDiagram
+          code={currentSample().code}
+          theme={useMonoOverride() ? "base" : selectedTheme()}
+          darkTheme="tokyo-night"
+          colors={useMonoOverride() ? MONO_PRESET : undefined}
+          transparent={transparent()}
+        />
       </Scroll>
     </View>
   );

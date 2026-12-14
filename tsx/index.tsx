@@ -1,13 +1,50 @@
-import { colorScheme, Scroll, View, type StyleProp, type ViewStyle } from "nsh";
+import { Scroll, View, type StyleProp, type ViewStyle } from "nsh";
 import { MermaidView } from "nsh-mermaid";
 
-export type MermaidThemeName = "auto" | "default" | "dark" | "forest" | "neutral" | "base";
+import type { DiagramColors, MermaidThemeName } from "./themes";
+
+export {
+  BEAUTIFUL_THEMES,
+  fromShikiTheme,
+  type BeautifulThemeName,
+  type ClassicMermaidThemeName,
+  type DiagramColors,
+  type MermaidThemeName,
+  type ShikiThemeLike,
+} from "./themes";
 
 export interface MermaidDiagramProps {
   /** Mermaid diagram source text. */
   code: string;
-  /** Theme preset; `"auto"` tracks NSH's reactive `colorScheme()`. */
+  /**
+   * Theme preset; `"auto"` tracks NSH's reactive `colorScheme()` and picks
+   * `lightTheme` (default `"tokyo-night-light"`) or `darkTheme` (default `"tokyo-night"`).
+   */
   theme?: MermaidThemeName;
+  /** Light preset used when `theme="auto"` (default: `"tokyo-night-light"`). */
+  lightTheme?: Exclude<MermaidThemeName, "auto">;
+  /** Dark preset used when `theme="auto"` (default: `"tokyo-night"`). */
+  darkTheme?: Exclude<MermaidThemeName, "auto">;
+  /** Overrides individual preset colors. Use `theme="base"` with `bg` and `fg` for Mono Mode. */
+  colors?: Partial<DiagramColors>;
+  /** Optional font family override (e.g. `"Inter, sans-serif"`). */
+  font?: string;
+  /** Omit the solid `<rect>` canvas backdrop so the diagram blends into the host container. */
+  transparent?: boolean;
+  /** Canvas padding in logical points around the SVG `viewBox` (default: `16`). */
+  padding?: number;
+  /** Horizontal spacing between sibling nodes. */
+  nodeSpacing?: number;
+  /** Vertical spacing between layers / ranks. */
+  layerSpacing?: number;
+  /** Optional raw CSS rules injected into the SVG `<style>` block. */
+  customCss?: string;
+  /** Optional stroke width override (in px) for edges and shapes. */
+  strokeWidth?: number;
+  /** Optional corner radius (`rx`/`ry`, in px) for node rectangles. */
+  borderRadius?: number;
+  /** Optional base text font size override (in px). */
+  fontSize?: number;
   /** Optional explicit width in logical points. */
   width?: number;
   /** Optional explicit height in logical points. */
@@ -22,21 +59,33 @@ export interface MermaidDiagramProps {
 
 /**
  * Ergonomic TSX wrapper around the native Rust `<MermaidView>` component.
- * Automatically tracks NSH's light/dark `colorScheme()` when `theme="auto"`.
+ * Automatically tracks NSH's light/dark `colorScheme()` when `theme="auto"`,
+ * and exposes `beautiful-mermaid` two-color theming, custom SVG style overrides,
+ * transparent canvas, spacing, and padding.
  */
 export function MermaidDiagram(props: MermaidDiagramProps) {
-  const resolvedTheme = () => {
-    const requested = props.theme ?? "auto";
-    if (requested === "auto") {
-      return colorScheme() === "dark" ? "dark" : "default";
-    }
-    return requested;
-  };
-
   const inner = () => (
     <MermaidView
       code={props.code}
-      theme={resolvedTheme()}
+      theme={props.theme ?? "auto"}
+      lightTheme={props.lightTheme}
+      darkTheme={props.darkTheme}
+      bg={props.colors?.bg}
+      fg={props.colors?.fg}
+      line={props.colors?.line}
+      accent={props.colors?.accent}
+      muted={props.colors?.muted}
+      surface={props.colors?.surface}
+      border={props.colors?.border}
+      font={props.font}
+      transparent={props.transparent ?? true}
+      padding={props.padding}
+      nodeSpacing={props.nodeSpacing}
+      layerSpacing={props.layerSpacing}
+      customCss={props.customCss}
+      strokeWidth={props.strokeWidth}
+      borderRadius={props.borderRadius}
+      fontSize={props.fontSize}
       width={props.width}
       height={props.height}
       label={props.label}
