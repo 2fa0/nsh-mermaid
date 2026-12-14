@@ -1,26 +1,62 @@
+<div align="center">
+
 # nsh-mermaid
 
-Native Mermaid diagram rendering in pure Rust — **zero WebView, zero headless browser, zero Node.js**.
+**Native Mermaid diagram rendering in pure Rust — zero WebView, zero headless browser, zero Node.js**
 
-Built for [Native Shell (NSH)](https://nsh.dev/) and usable standalone as a headless Rust crate, a terminal ASCII/Unicode renderer, or a JSON/NDJSON CLI worker. Powered by [Merman](https://github.com/Latias94/merman) (`0.12.4`) with a [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid)–inspired two-color theming engine.
+Built for [Native Shell (NSH)](https://nsh.dev/) and usable standalone as a headless Rust crate, a terminal Unicode/ASCII renderer, or a JSON/NDJSON CLI worker.<br/>
+Powered by [Merman](https://github.com/Latias94/merman) (`0.12.4`) with a [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid)–inspired two-color theming engine.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/2fa0/nsh-mermaid?label=release)](https://github.com/2fa0/nsh-mermaid/releases)
+[![Release Workflow](https://github.com/2fa0/nsh-mermaid/actions/workflows/release.yml/badge.svg)](https://github.com/2fa0/nsh-mermaid/actions/workflows/release.yml)
 
-[简体中文](README.md) | English
+[简体中文](README.md) · **English**
+
+[Features](#why-nsh-mermaid) · [Gallery](#gallery) · [Themes](#built-in-themes) · [Installation](#installation) · [Usage](#usage) · [Development](#development--testing)
+
+<br/>
 
 ![nsh-mermaid light, dark, and terminal ASCII preview](assets/preview.png)
+
+</div>
 
 ---
 
 ## Why `nsh-mermaid`?
 
+> While building my own harness client with NSH, I found that NSH didn't natively support Mermaid rendering yet — so I decided to build one in pure Rust.
+
 Most Mermaid integrations spin up a WebView, Chromium, or Node.js just to draw a flowchart. `nsh-mermaid` runs the entire pipeline in pure Rust:
 
-- **Zero browser overhead** — No `WKWebView`, `WebView2`, Electron, or Node.js cold-start latency or memory spikes. Ideal for native desktop apps, AI agent chat UIs, and local developer tools.
-- **`resvg`-safe by default** — Uses Merman's `SvgPipeline::resvg_safe()` to emit native `<text>` instead of `<foreignObject>` HTML labels (which `resvg` silently drops), computes palettes via pure-Rust sRGB color mixing (no CSS `color-mix()`), adds `viewBox` padding so strokes and arrowheads never clip, and supports `transparent` backgrounds that blend directly into host cards.
-- **Two-color theming + 15 curated themes** — Pass just `bg` and `fg` (**Mono Mode**) to derive a cohesive full palette automatically, fine-tune individual slots (`line`, `accent`, `muted`, `surface`, `border`) in **Enriched Mode**, pick from 15 built-in themes, or extract colors directly from any VS Code / Shiki theme via `from_shiki_theme()`. The accent also seeds a family-aware categorical scale for pie, Git, journey, Gantt, quadrant, XY charts, timeline, and C4, and uses `quick-xml` post-processing to recolor hardcoded stock palettes (such as Journey and C4) while preserving explicit colors in user source.
-- **Multiple ways to run it** — NSH TSX `<MermaidDiagram />` and Rust `mermaid_view()`, standalone headless Rust crate (`--no-default-features`), terminal Unicode/ASCII renderer (`render_mermaid_ascii`), and a standalone `nsh-mermaid-cli` binary supporting both one-shot JSON and long-lived NDJSON `--worker` mode.
-- **Production details handled** — Automatic light/dark `theme="auto"` tracking in NSH, Mermaid v12 coverage across 34 diagram families, flowchart quote normalization with fallback Markdown XML/HTML entity decoding (`&lt;`, `&gt;`, `&amp;`), typed SVG style overrides (`stroke_width`, `border_radius`, `font_size`, `custom_css`), and a 64-entry option-aware LRU cache.
+| Capability | Details |
+| --- | --- |
+| **Zero browser overhead** | No `WKWebView`, `WebView2`, Electron, or Node.js cold-start latency or memory spikes. Ideal for native desktop apps, AI agent chat UIs, and local developer tools. |
+| **`resvg`-safe by default** | Uses Merman's `SvgPipeline::resvg_safe()` to emit native `<text>` instead of `<foreignObject>` HTML labels; computes palettes via pure-Rust sRGB color mixing (no CSS `color-mix()`); adds `viewBox` padding against clipping; supports `transparent` backgrounds. |
+| **Two-color theming + 15 themes** | Pass just `bg` and `fg` (**Mono Mode**) to derive a cohesive palette automatically, fine-tune individual slots in **Enriched Mode**, or extract colors directly from VS Code / Shiki themes via `from_shiki_theme()`. |
+| **Family-aware categorical recoloring** | Seeds categorical scales from `accent` for pie, Git, journey, Gantt, quadrant, XY charts, timeline, and C4, using `quick-xml` post-processing to replace hardcoded stock palettes (such as Journey and C4) while preserving explicit user colors. |
+| **Multiple ways to run it** | NSH TSX `<MermaidDiagram />` and Rust `mermaid_view()`, standalone headless Rust crate (`--no-default-features`), terminal Unicode/ASCII renderer (`render_mermaid_ascii`), and a standalone `nsh-mermaid-cli` binary. |
+| **Production details handled** | Automatic light/dark `theme="auto"` tracking in NSH, Mermaid v12 coverage across 34 diagram families, flowchart quote normalization with fallback Markdown XML/HTML entity decoding, typed SVG style overrides, and a 64-entry option-aware LRU cache. |
+
+---
+
+## Gallery
+
+Every image below is rendered directly by `nsh-mermaid` in pure Rust — no browser or external Mermaid runtime involved.
+
+### Diagram Types
+
+| | |
+| :---: | :---: |
+| ![Sequence Diagram (catppuccin-mocha)](assets/gallery/sequence.png)<br/>**Sequence Diagram** · `catppuccin-mocha` | ![State Diagram (dracula)](assets/gallery/state.png)<br/>**State Diagram** · `dracula` |
+| ![Entity Relationship Diagram (nord)](assets/gallery/er.png)<br/>**Entity Relationship (ER)** · `nord` | ![Class Diagram (github-light)](assets/gallery/class.png)<br/>**Class Diagram** · `github-light` |
+| ![Pie Chart (tokyo-night-storm)](assets/gallery/pie.png)<br/>**Pie Chart (Categorical Palette)** · `tokyo-night-storm` | ![Gantt Chart (catppuccin-latte)](assets/gallery/gantt.png)<br/>**Gantt Chart (Categorical Palette)** · `catppuccin-latte` |
+
+### Themes & Two-Color Mono Mode
+
+The same Mermaid source rendered across built-in themes and a 2-color Mono Mode palette (`bg: "#0a1628"`, `fg: "#60a5fa"`):
+
+![Themes and Mono Mode Showcase](assets/gallery/themes.png)
 
 ---
 
@@ -38,7 +74,7 @@ Most Mermaid integrations spin up a WebView, Chromium, or Node.js just to draw a
 | `solarized-light` | `solarized-dark` |
 | | `dracula`, `one-dark` |
 
-`auto` defaults to `tokyo-night-light` in light mode and `tokyo-night` in dark mode, with a transparent canvas so diagrams blend into the host card.
+> `auto` defaults to `tokyo-night-light` in light mode and `tokyo-night` in dark mode, with a transparent canvas so diagrams blend into the host card.
 
 ---
 
@@ -79,7 +115,7 @@ nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", default-features = 
 ### Feature Flags
 
 | Feature | Default | Description |
-| --- | --- | --- |
+| --- | :---: | --- |
 | `nsh` | Yes | Enables NSH native module registration and `MermaidView` / `mermaid_view()` |
 | `fast` | Yes | Uses Merman's `Renderer::fast()` compact SVG path with Mermaid v12 fallback |
 | `cli` | No | Builds the standalone `nsh-mermaid-cli` JSON/NDJSON binary (zero NSH dependency) |
@@ -175,11 +211,9 @@ let custom = render_mermaid(
 )?;
 ```
 
-Use `with_overrides` to keep the resolved preset and replace individual colors. Use `colors` or `mono` for a standalone palette.
-
-Existing Rust imports under `nsh_mermaid::engine` still work. If you exhaustively match the five original `MermaidTheme` variants, handle the new presets or add a fallback arm when upgrading.
-
-You can also extract a palette directly from a Shiki / VS Code TextMate theme with `from_shiki_theme(&shiki_theme)` in Rust or `fromShikiTheme(theme)` in TSX.
+- Use `with_overrides` to keep the resolved preset and replace individual colors; use `colors` or `mono` for a standalone palette.
+- Extract a palette directly from a Shiki / VS Code TextMate theme with `from_shiki_theme(&shiki_theme)` in Rust or `fromShikiTheme(theme)` in TSX.
+- Existing Rust imports under `nsh_mermaid::engine` still work. If you exhaustively match the five original `MermaidTheme` variants, handle the new presets or add a fallback arm when upgrading.
 
 ### 4. Terminal ASCII / Unicode Rendering
 
@@ -197,7 +231,7 @@ let ascii = render_mermaid_ascii(
 println!("{ascii}");
 ```
 
-The terminal renderer uses Merman's Mermaid parser and layout. Box placement and connector glyphs can differ from earlier output, and unsupported diagrams or features return an error.
+> Terminal rendering uses Merman's Mermaid parser and layout engine. Unsupported diagram types or syntax return an error.
 
 ### 5. Standalone JSON / NDJSON CLI (`nsh-mermaid-cli`)
 
@@ -234,10 +268,10 @@ Each response line has the shape:
 # Pure Rust engine, theme, SVG style, resvg-compat, and ASCII tests (no NSH host needed)
 cargo test --no-default-features
 
-# Full crate tests including NSH bindings
+# Full test suite including NSH component bindings
 cargo test
 
-# Build the standalone CLI
+# Build the standalone CLI binary
 cargo build --no-default-features --features "fast,cli" --bin nsh-mermaid-cli
 
 # Run the interactive macOS NSH demo app

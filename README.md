@@ -1,26 +1,62 @@
+<div align="center">
+
 # nsh-mermaid
 
-纯 Rust 原生 Mermaid 图表渲染引擎——**零 WebView、零无头浏览器、零 Node.js**。
+**纯 Rust 原生 Mermaid 图表渲染引擎——零 WebView、零无头浏览器、零 Node.js**
 
-专为 [Native Shell (NSH)](https://nsh.dev/) 构建，同时支持作为纯 Rust 无头库、终端 ASCII / Unicode 渲染器或独立的 JSON / NDJSON CLI Worker 运行。底层基于 [Merman](https://github.com/Latias94/merman)（`0.12.4`），并内置受 [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid) 启发的双色主题派生引擎。
+专为 [Native Shell (NSH)](https://nsh.dev/) 构建，同时可作为纯 Rust 无头库、终端 Unicode / ASCII 渲染器或独立 JSON / NDJSON CLI Worker 使用。<br/>
+底层基于 [Merman](https://github.com/Latias94/merman)（`0.12.4`），内置受 [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid) 启发的双色主题派生引擎。
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/2fa0/nsh-mermaid?label=release)](https://github.com/2fa0/nsh-mermaid/releases)
+[![Release Workflow](https://github.com/2fa0/nsh-mermaid/actions/workflows/release.yml/badge.svg)](https://github.com/2fa0/nsh-mermaid/actions/workflows/release.yml)
 
-简体中文 | [English](README.en.md)
+**简体中文** · [English](README.en.md)
+
+[核心特性](#核心特性) · [渲染画廊](#渲染画廊) · [内置主题](#内置主题) · [安装](#安装) · [使用方式](#使用方式) · [开发与测试](#开发与测试)
+
+<br/>
 
 ![nsh-mermaid 浅色主题、深色主题与终端 ASCII 渲染预览](assets/preview.png)
 
+</div>
+
 ---
 
-## 为什么选择 `nsh-mermaid`
+## 核心特性
+
+> 在使用 NSH 构建自己的 harness 客户端时，发现 NSH 原生暂时不支持 Mermaid 渲染，于是决定直接用纯 Rust 实现一个。
 
 绝大多数 Mermaid 集成方案为了画一张流程图，都需要拉起 WebView、Chromium 或 Node.js。`nsh-mermaid` 将整条渲染管线留在纯 Rust 进程内：
 
-- **零浏览器开销**：无 `WKWebView`、`WebView2`、Electron 或 Node.js 的冷启动延迟与内存暴涨，适合原生桌面应用、AI Agent 对话界面和本地开发工具。
-- **默认兼容 `resvg`**：启用 Merman 的 `SvgPipeline::resvg_safe()`，将 `<foreignObject>` HTML 标签转换为原生 `<text>`（避免 `resvg` 静默丢弃标签文字）；通过纯 Rust sRGB 混色计算调色板（不依赖 CSS `color-mix()`）；自动为 `viewBox` 增加留白防止描边与箭头被裁切；支持 `transparent` 透明背景直接融入宿主卡片。
-- **双色主题派生 + 15 套精选主题**：只需提供 `bg` 与 `fg` 两个颜色（**Mono 模式**）即可自动派生整套和谐配色；也可在 **Enriched 模式**下微调 `line`、`accent`、`muted`、`surface`、`border`；内置 15 套常用主题，并支持通过 `from_shiki_theme()` 直接从 VS Code / Shiki 主题提取配色。`accent` 还会派生一套分类色板，用于 pie、Git、journey、Gantt、quadrant、XY chart、timeline 和 C4，并借助 `quick-xml` 对 Journey、C4 等内置硬编码配色的图表做无损重着色（同时保留源码中手动指定的颜色），避免回落到 Mermaid 自带的高饱和默认色。
-- **一份引擎，多种接入方式**：提供 NSH TSX `<MermaidDiagram />`、NSH Rust `mermaid_view()`、零 NSH 依赖的纯 Rust 无头库（`--no-default-features`）、终端 Unicode / ASCII 渲染器（`render_mermaid_ascii`），以及支持单次 JSON 与常驻 NDJSON `--worker` 模式的独立命令行工具 `nsh-mermaid-cli`。
-- **覆盖生产细节**：在 NSH 中通过 `theme="auto"` 自动响应系统浅色 / 深色切换；支持 Mermaid v12 的 34 类图表；内置流程图引号规范化与失败重试式 Markdown XML / HTML 实体解码（`&lt;`、`&gt;`、`&amp;`）；提供类型化 SVG 样式覆写（`stroke_width`、`border_radius`、`font_size`、`custom_css`）及 64 项配置感知的 LRU 内存缓存。
+| 特性 | 说明 |
+| --- | --- |
+| **零浏览器开销** | 无 `WKWebView`、`WebView2`、Electron 或 Node.js 的冷启动延迟与内存暴涨，适合原生桌面应用、AI Agent 对话界面与本地开发工具。 |
+| **默认兼容 `resvg`** | 启用 Merman 的 `SvgPipeline::resvg_safe()`，将 `<foreignObject>` 转为原生 `<text>`；采用纯 Rust sRGB 混色（无 CSS `color-mix()`）；自动扩展 `viewBox` 留白防裁切；支持 `transparent` 透明画布。 |
+| **双色主题派生 + 15 套主题** | 仅传入 `bg` 与 `fg`（**Mono 模式**）即可派生整套和谐配色；也可在 **Enriched 模式**微调各色槽，或通过 `from_shiki_theme()` 直接复用 VS Code / Shiki 主题。 |
+| **全图表分类色板重着色** | 由 `accent` 自动派生分类色板用于 pie、Git、journey、Gantt、quadrant、XY chart、timeline 与 C4，并借助 `quick-xml` 替换 Journey / C4 等内置硬编码配色（保留源码手写色值）。 |
+| **多种接入方式** | 同时提供 NSH TSX `<MermaidDiagram />`、NSH Rust `mermaid_view()`、零 NSH 依赖纯 Rust 无头库、终端 Unicode / ASCII 渲染器及独立 CLI `nsh-mermaid-cli`。 |
+| **覆盖生产细节** | NSH 内 `theme="auto"` 自动响应浅色 / 深色切换；覆盖 Mermaid v12 的 34 类图表；支持流程图引号规范化、失败重试式 XML / HTML 实体解码、类型化 SVG 样式覆写及 64 项配置感知 LRU 缓存。 |
+
+---
+
+## 渲染画廊
+
+以下图片均由 `nsh-mermaid` 纯 Rust 引擎直接渲染输出，未经浏览器或外部渲染器二次处理。
+
+### 多图表类型实渲染
+
+| | |
+| :---: | :---: |
+| ![时序图（catppuccin-mocha）](assets/gallery/sequence.png)<br/>**时序图（Sequence）** · `catppuccin-mocha` | ![状态图（dracula）](assets/gallery/state.png)<br/>**状态图（State）** · `dracula` |
+| ![实体关系图（nord）](assets/gallery/er.png)<br/>**实体关系图（ER）** · `nord` | ![类图（github-light）](assets/gallery/class.png)<br/>**类图（Class）** · `github-light` |
+| ![饼图（tokyo-night-storm）](assets/gallery/pie.png)<br/>**饼图（Pie · 分类色板派生）** · `tokyo-night-storm` | ![甘特图（catppuccin-latte）](assets/gallery/gantt.png)<br/>**甘特图（Gantt · 分类色板派生）** · `catppuccin-latte` |
+
+### 多主题与双色 Mono 模式
+
+同一段 Mermaid 源码在不同内置主题及仅传入两个颜色（`bg: "#0a1628"`、`fg: "#60a5fa"`）的 Mono 模式下的渲染效果：
+
+![多主题与双色 Mono 模式对比](assets/gallery/themes.png)
 
 ---
 
@@ -38,7 +74,7 @@
 | `solarized-light` | `solarized-dark` |
 | | `dracula`、`one-dark` |
 
-`auto` 默认在浅色模式使用 `tokyo-night-light`、深色模式使用 `tokyo-night`，并默认使用透明画布，让图直接融入宿主卡片。
+> `auto` 默认在浅色模式使用 `tokyo-night-light`、深色模式使用 `tokyo-night`，并开启透明画布，让图表直接融入宿主卡片。
 
 ---
 
@@ -79,7 +115,7 @@ nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", default-features = 
 ### Feature 说明
 
 | Feature | 默认启用 | 说明 |
-| --- | --- | --- |
+| --- | :---: | --- |
 | `nsh` | 是 | 启用 NSH 原生模块注册与 `MermaidView` / `mermaid_view()` 组件 |
 | `fast` | 是 | 启用 Merman 的 `Renderer::fast()` 精简 SVG 快速路径，必要时自动回退至 Mermaid v12 完整兼容路径 |
 | `cli` | 否 | 构建独立的 `nsh-mermaid-cli` JSON / NDJSON 可执行文件（不依赖 NSH） |
@@ -175,11 +211,9 @@ let custom = render_mermaid(
 )?;
 ```
 
-使用 `with_overrides` 可以按字段覆盖解析后的预设配色；使用 `colors` 或 `mono` 可以设置独立配色。
-
-原有的 `nsh_mermaid::engine` 导入路径仍可使用。若代码对原有的五个 `MermaidTheme` 变体做了穷尽匹配，升级时请处理新增主题或加一个兜底分支。
-
-在 Rust 中可通过 `from_shiki_theme(&shiki_theme)`、在 TSX 中可通过 `fromShikiTheme(theme)` 直接从 Shiki / VS Code TextMate 主题提取配色。
+- 使用 `with_overrides` 可按字段覆盖解析后的预设配色；使用 `colors` 或 `mono` 可设置独立配色。
+- 在 Rust 中可通过 `from_shiki_theme(&shiki_theme)`、在 TSX 中可通过 `fromShikiTheme(theme)` 直接从 Shiki / VS Code TextMate 主题提取配色。
+- 原有的 `nsh_mermaid::engine` 导入路径仍可使用；若对原有五个 `MermaidTheme` 变体做了穷尽匹配，升级时请处理新增主题或增加兜底分支。
 
 ### 4. 终端 ASCII / Unicode 渲染
 
@@ -197,11 +231,11 @@ let ascii = render_mermaid_ascii(
 println!("{ascii}");
 ```
 
-终端渲染使用 Merman 的 Mermaid 解析和布局。节点位置与连线符号可能与旧输出不同，遇到不支持的图表或语法会返回错误。
+> 终端渲染底层使用 Merman 的 Mermaid 解析和布局，遇到不支持的图表类型或语法会返回错误。
 
 ### 5. 独立 JSON / NDJSON 命令行工具（`nsh-mermaid-cli`）
 
-可直接从 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 下载 macOS（Apple Silicon / Intel）、Linux（x86_64 / arm64）和 Windows（x86_64）预编译二进制文件，或自行从源码编译（不引入任何 NSH 依赖），方便 Go、Python、Node.js、Swift 等语言通过标准输入输出直接调用：
+可直接从 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 下载 macOS（Apple Silicon / Intel）、Linux（x86_64 / arm64）和 Windows（x86_64）预编译二进制文件，或自行从源码编译（零 NSH 依赖），方便 Go、Python、Node.js、Swift 等语言通过标准输入输出调用：
 
 ```bash
 cargo build --release --no-default-features --features "fast,cli" --bin nsh-mermaid-cli
