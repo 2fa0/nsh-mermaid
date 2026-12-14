@@ -1,5 +1,6 @@
 /target
 /.nsh
+/examples/demo/target
 /examples/demo/.nsh
 /examples/demo/nsh.lock
 /examples/demo/node_modules
