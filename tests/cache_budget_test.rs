@@ -24,15 +24,37 @@ fn a_render_is_counted_then_released_on_clear() {
 
     let rendered = render_mermaid(FLOWCHART, &RenderOptions::default()).expect("renders");
     assert_eq!(render_cache_len(), 1);
-    assert_eq!(
-        render_cache_bytes(),
-        FLOWCHART.len() + rendered.svg.len() + rendered.data_uri.len(),
-        "the estimate is the source plus both stored representations"
+    let payload = FLOWCHART.len() + rendered.svg.len() + rendered.data_uri.len();
+    let bytes = render_cache_bytes();
+    assert!(
+        bytes >= payload,
+        "the estimate covers the source and both stored representations"
     );
-    assert!(render_cache_bytes() <= CACHE_MAX_BYTES);
+    assert!(
+        bytes <= payload + 1024,
+        "the cloned options add only their own small footprint: {bytes} vs {payload}"
+    );
+    assert!(bytes <= CACHE_MAX_BYTES);
 
     clear_render_cache();
     assert_eq!(render_cache_bytes(), 0);
+}
+
+/// Options are cloned into every entry, so a large custom stylesheet must count toward the
+/// budget instead of being invisible to it.
+#[test]
+fn a_large_custom_stylesheet_counts_toward_the_budget() {
+    let _guard = lock();
+    clear_render_cache();
+    let css = ".node { stroke-width: 3px; }\n".repeat(2048);
+    let options = RenderOptions::default().custom_css(css.clone());
+    let rendered = render_mermaid(FLOWCHART, &options).expect("renders");
+    let payload = FLOWCHART.len() + rendered.svg.len() + rendered.data_uri.len();
+    assert!(
+        render_cache_bytes() >= payload + css.len(),
+        "the cached options are part of the estimate"
+    );
+    clear_render_cache();
 }
 
 #[test]

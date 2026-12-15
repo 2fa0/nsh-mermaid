@@ -108,23 +108,36 @@ struct CacheEntry {
     bytes: usize,
 }
 
-impl CacheEntry {
-    fn new(
-        hash: u64,
-        source: String,
-        options: RenderOptions,
-        diagram: Arc<RenderedDiagram>,
-    ) -> Self {
-        let bytes = source.len() + diagram.svg.len() + diagram.data_uri.len();
-        Self {
-            hash,
-            source,
-            options,
-            diagram,
-            bytes,
+/// Inline size plus the strings retained by the cloned options.
+///
+/// The source, SVG and data URI are the bulk of an entry, but every entry also clones
+/// `RenderOptions`, whose `font`, `custom_css` and palette strings can be large. Counting only
+/// the payload let a 16 MiB budget hold noticeably more than 16 MiB.
+fn options_bytes(options: &RenderOptions) -> usize {
+    let string_bytes = |slot: &Option<String>| slot.as_ref().map_or(0, String::len);
+    let mut bytes = std::mem::size_of::<RenderOptions>()
+        + string_bytes(&options.font)
+        + string_bytes(&options.svg_style.custom_css);
+    if let Some(colors) = &options.colors {
+        bytes += colors.bg.len() + colors.fg.len();
+        for slot in [
+            &colors.line,
+            &colors.accent,
+            &colors.muted,
+            &colors.surface,
+            &colors.border,
+        ] {
+            bytes += string_bytes(slot);
         }
     }
+    bytes
+}
 
+fn payload_bytes(source: &str, options: &RenderOptions, diagram: &RenderedDiagram) -> usize {
+    source.len() + options_bytes(options) + diagram.svg.len() + diagram.data_uri.len()
+}
+
+impl CacheEntry {
     fn matches(&self, hash: u64, key: &ComparableKey<'_>) -> bool {
         self.hash == hash && comparable_key(&self.source, &self.options) == *key
     }
@@ -197,11 +210,18 @@ pub(crate) fn insert(
     diagram: Arc<RenderedDiagram>,
 ) -> Arc<RenderedDiagram> {
     let key = comparable_key(source, options);
-    let hash = key_hash(&key);
-    let entry = CacheEntry::new(hash, source.to_owned(), options.clone(), diagram);
-    if entry.bytes > MAX_ENTRY_SHARE {
-        return entry.diagram;
+    let bytes = payload_bytes(source, options, &diagram);
+    if bytes > MAX_ENTRY_SHARE {
+        return diagram;
     }
+    let hash = key_hash(&key);
+    let entry = CacheEntry {
+        hash,
+        source: source.to_owned(),
+        options: options.clone(),
+        diagram,
+        bytes,
+    };
     let Ok(mut guard) = store().lock() else {
         return entry.diagram;
     };
