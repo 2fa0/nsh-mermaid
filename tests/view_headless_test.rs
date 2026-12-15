@@ -157,3 +157,65 @@ fn Broken() -> impl IntoElement {
         ..Default::default()
     }))
 }
+
+#[component]
+fn StreamingRoot() -> impl IntoElement {
+    let code = signal(FIRST.to_owned());
+    let block = signal(Some("A".to_owned()));
+    let streaming = signal(false);
+    view()
+        .child(MermaidView::element(MermaidViewProps {
+            code: code.into(),
+            stream_id: block.into(),
+            streaming: streaming.into(),
+            debounce_ms: Some(10_000u32).into(),
+            show_stream_stats: true.into(),
+            theme: MermaidTheme::TokyoNightLight.as_str().to_string().into(),
+            ..Default::default()
+        }))
+        .child(
+            view()
+                .child(text("Start"))
+                .on_press(move || streaming.set(true)),
+        )
+        .child(
+            view()
+                .child(text("Edit A"))
+                .on_press(move || code.set(SECOND.to_owned())),
+        )
+        .child(
+            view()
+                .child(text("Switch"))
+                .on_press(move || block.set(Some("B".to_owned()))),
+        )
+        .child(
+            view()
+                .child(text("Edit B"))
+                .on_press(move || code.set(FIRST.to_owned())),
+        )
+        .child(
+            view()
+                .child(text("Finish"))
+                .on_press(move || streaming.set(false)),
+        )
+}
+
+#[test]
+fn switching_blocks_discards_pending_text_and_finishing_flushes_the_new_block() {
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StreamingRoot>());
+    let mut app = Headless::start(config).expect("the app starts");
+    app.first_render().expect("the first frame mounts");
+    app.wait_for_within("text:/stream: 1 commits · diagram/", WAIT)
+        .unwrap();
+    for action in ["Start", "Edit A", "Switch"] {
+        app.press(action).unwrap();
+    }
+    app.wait_for_within("text:/stream: 1 commits · placeholder/", WAIT)
+        .unwrap();
+    assert!(diagram_size(app.screen()).is_none());
+    app.press("Edit B").unwrap();
+    app.press("Finish").unwrap();
+    app.wait_for_within("text:/stream: 2 commits · diagram/", WAIT)
+        .unwrap();
+    assert_size(diagram_size(app.screen()).unwrap(), natural_size(FIRST));
+}

@@ -15,7 +15,7 @@ use crate::render_task::{self, Seq};
 use crate::stream::{Commit, ViewContent, ViewState};
 use crate::theme::MermaidTheme;
 
-/// What the effect saw last: the host's revision when it passes one, the text otherwise.
+/// A snapshot of the text and its optional host revision.
 ///
 /// The two live together because a revision alone cannot tell whether the text it names has
 /// arrived, and the text alone cannot tell two blocks with the same diagram apart.
@@ -25,6 +25,30 @@ struct SeenText {
     code: String,
 }
 
+#[derive(Default)]
+struct TextHistory {
+    observed: Option<SeenText>,
+    committed: Option<SeenText>,
+}
+
+impl TextHistory {
+    fn observe(&mut self, code: String, version: Option<u64>, block_changed: bool) -> Commit {
+        // A pending edit still belongs to the old block. Within a block, it stays
+        // new until the timer fires or the host flushes the final text.
+        let baseline = if block_changed {
+            &self.observed
+        } else {
+            &self.committed
+        };
+        let commit = plan_commit(code, version, baseline.as_ref());
+        self.observed = Some(SeenText {
+            version,
+            code: commit.code.clone(),
+        });
+        commit
+    }
+}
+
 /// Turns a prop update into a commit, deciding whether the text is new for its block.
 ///
 /// With a host-supplied revision the answer is exact: two messages that happen to hold the
@@ -32,8 +56,8 @@ struct SeenText {
 /// waiting for a text change that may never come. Without a revision only the string is
 /// available, which cannot tell "a new block with this text" from "a new block whose text has
 /// not arrived"; the block stays a placeholder in that case rather than showing the previous
-/// block's diagram. [`SeenText`] records what was seen so the next update can be compared.
-fn plan_commit(code: String, version: Option<u64>, seen: &mut Option<SeenText>) -> Commit {
+/// block's diagram.
+fn plan_commit(code: String, version: Option<u64>, seen: Option<&SeenText>) -> Commit {
     let text_changed = match seen {
         None => true,
         Some(seen) => match (version, seen.version) {
@@ -44,15 +68,23 @@ fn plan_commit(code: String, version: Option<u64>, seen: &mut Option<SeenText>) 
             (None, None) => code != seen.code,
         },
     };
-    *seen = Some(SeenText {
-        version,
-        code: code.clone(),
-    });
     if text_changed {
         Commit::new(code, None, false)
     } else {
         Commit::unchanged_text(code, None, false)
     }
+}
+
+/// Records a commit that actually reached the view.
+///
+/// Only committed text is remembered: a debounced update is still pending, and advancing the
+/// baseline when it arrives would mark the eventual commit as unchanged text, leaving the view
+/// waiting for text it already has (the last commit of a generated block is the common case).
+fn remember_commit(seen: &mut Option<SeenText>, commit: &Commit, version: Option<u64>) {
+    *seen = Some(SeenText {
+        version,
+        code: commit.code.clone(),
+    });
 }
 
 /// The host's function for a render event, as a prop.
@@ -559,9 +591,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         props.stream_id.get(),
         props.streaming.get(),
     ));
-    // Coalescing keeps its own copy of the newest text, so the timer commits what arrived
-    // last, not what was current when it was scheduled.
-    let latest = stored(props.code.get());
+    let history = stored(TextHistory::default());
     let coalescer = stored(Coalescer::new(DebouncePolicy::default()));
     let pending_timer = stored(None::<Spawned<()>>);
     let bound_block = stored(props.stream_id.get());
@@ -571,15 +601,12 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
     let stats_text = signal((0u32, 0u64));
     let first_commit = stored(None::<Instant>);
 
-    // What the effect saw last: the host's revision when it passes one, the text otherwise.
-    // A block change that arrives without new text is a half-applied switch, and the old text
-    // must not be filed under the new block.
-    let seen_text = stored(None::<SeenText>);
     // Whether the previous effect run was already streaming: the stats describe one run of
     // generation, so starting another one starts a new count.
     let was_streaming = stored(props.streaming.get());
 
-    let commit_now = move |commit: Commit| {
+    let commit_now = move |commit: Commit, version| {
+        history.with(|h| remember_commit(&mut h.committed, &commit, version));
         committed.set(commit);
         let elapsed_ms = first_commit
             .with(|first| first.get_or_insert_with(Instant::now).elapsed().as_millis() as u64);
@@ -684,8 +711,10 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         let quiet_ms = props.debounce_ms.get().unwrap_or(DEFAULT_QUIET_MS);
 
         let version = props.stream_version.get();
-        let commit = seen_text.with(|seen| plan_commit(code.clone(), version, seen));
-        latest.with(|latest| *latest = code.clone());
+        let block_changed = bound_block.with(|bound| bound.as_deref() != stream_id.as_deref());
+        let commit = history
+            .with(|h| h.observe(code, version, block_changed))
+            .with_block(stream_id.clone(), streaming);
 
         pending_timer.with(|timer| {
             if let Some(timer) = timer.take() {
@@ -695,7 +724,6 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
 
         // Another block drops the previous block's pending work; generation ending commits the
         // pending text at once, so the final source is shown without waiting for a quiet period.
-        let block_changed = bound_block.with(|bound| bound.as_deref() != stream_id.as_deref());
         let started = streaming && !was_streaming.with(|was| *was);
         was_streaming.with(|was| *was = streaming);
         if block_changed {
@@ -709,7 +737,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         }
         if block_changed || !streaming || quiet_ms == 0 {
             coalescer.with(Coalescer::reset);
-            commit_now(commit.with_block(stream_id, streaming));
+            commit_now(commit, version);
             return;
         }
 
@@ -719,7 +747,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
             coalescer.on_input(Instant::now())
         });
         match due {
-            Due::Now => commit_now(commit.with_block(stream_id, streaming)),
+            Due::Now => commit_now(commit, version),
             Due::After(delay) => {
                 // `stream_id` and `streaming` are captured as scheduled: any change to them
                 // re-runs this effect and cancels the timer, and an unmount cancels the task
@@ -729,15 +757,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                         timer.take();
                     });
                     coalescer.with(Coalescer::on_fire);
-                    // The timer only survives while the block, the flag and the text stay put,
-                    // so the revision this commit was scheduled for still holds; only the text
-                    // may have grown, which the `latest` copy has.
-                    commit_now(latest.with(|latest| {
-                        commit
-                            .clone()
-                            .with_text(latest.clone())
-                            .with_block(stream_id, streaming)
-                    }));
+                    commit_now(commit, version);
                 });
                 pending_timer.with(|slot| *slot = Some(timer));
             }
@@ -918,7 +938,7 @@ mod tests {
         );
     }
 
-    /// One prop update, the way the effect sees it.
+    /// One prop update, the way the effect sees it: the commit is planned and then committed.
     fn update(
         code: &str,
         stream_id: &str,
@@ -926,8 +946,10 @@ mod tests {
         streaming: bool,
         seen: &mut Option<SeenText>,
     ) -> Commit {
-        plan_commit(code.to_string(), version, seen)
-            .with_block(Some(stream_id.to_string()), streaming)
+        let commit = plan_commit(code.to_string(), version, seen.as_ref())
+            .with_block(Some(stream_id.to_string()), streaming);
+        remember_commit(seen, &commit, version);
+        commit
     }
 
     /// §01 of the audit: two finished messages holding the exact same diagram. With a revision
@@ -1020,16 +1042,93 @@ mod tests {
     #[test]
     fn a_first_commit_is_always_new_text() {
         let mut seen = None;
-        assert!(plan_commit("flowchart LR\nA-->B".into(), None, &mut seen).text_changed);
+        assert!(plan_commit("flowchart LR\nA-->B".into(), None, seen.as_ref()).text_changed);
+        remember_commit(
+            &mut seen,
+            &Commit::new("flowchart LR\nA-->B", None, false),
+            None,
+        );
         // A host that starts passing revisions mid-stream: the text is taken as new once.
-        let mut seen = Some(SeenText {
-            version: None,
-            code: "flowchart LR\nA-->B".into(),
-        });
-        assert!(plan_commit("flowchart LR\nA-->B".into(), Some(1), &mut seen).text_changed);
+        assert!(plan_commit("flowchart LR\nA-->B".into(), Some(1), seen.as_ref()).text_changed);
+        remember_commit(
+            &mut seen,
+            &Commit::new("flowchart LR\nA-->B", None, false),
+            Some(1),
+        );
         // Then revisions decide.
-        assert!(!plan_commit("flowchart LR\nA-->B".into(), Some(1), &mut seen).text_changed);
-        assert!(plan_commit("flowchart LR\nA-->B".into(), Some(2), &mut seen).text_changed);
+        assert!(!plan_commit("flowchart LR\nA-->B".into(), Some(1), seen.as_ref()).text_changed);
+        assert!(plan_commit("flowchart LR\nA-->B".into(), Some(2), seen.as_ref()).text_changed);
+    }
+
+    /// The end of a generated block must not be swallowed by the debouncer's pending text.
+    ///
+    /// A queued update used to advance the "seen text" baseline before it was committed, so
+    /// when generation ended the final commit looked unchanged and the view waited forever for
+    /// text it already had.
+    #[test]
+    fn a_pending_edit_does_not_cross_blocks_and_the_final_text_still_lands() {
+        for versioned in [true, false] {
+            let rev = |n| versioned.then_some(n);
+            let mut history = TextHistory::default();
+            let mut state = ViewState::default();
+            let a = history
+                .observe("A".into(), rev(1), false)
+                .with_block(Some("A".into()), true);
+            remember_commit(&mut history.committed, &a, rev(1));
+            state.content(&a, Ok(diagram(1.0)));
+            assert!(history.observe("A2".into(), rev(2), false).text_changed);
+            let switch = history
+                .observe("A2".into(), rev(2), true)
+                .with_block(Some("B".into()), true);
+            remember_commit(&mut history.committed, &switch, rev(2));
+            assert!(!switch.text_changed);
+            assert_eq!(state.begin(&switch), ViewContent::Placeholder);
+            assert!(state.is_awaiting_text());
+            assert!(history.observe("B".into(), rev(3), false).text_changed);
+            let end = history
+                .observe("B".into(), rev(3), false)
+                .with_block(Some("B".into()), false);
+            assert_eq!(
+                state.content(&end, Ok(diagram(2.0))),
+                ViewContent::Diagram(diagram(2.0))
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_commit_of_a_generated_block_still_carries_its_text() {
+        let mut seen = None;
+        let mut state = ViewState::default();
+
+        // A's first commit.
+        let a = update("flowchart LR\n  A --> B", "A", Some(1), true, &mut seen);
+        assert_eq!(
+            state.content(&a, Ok(diagram(1.0))),
+            ViewContent::Diagram(diagram(1.0))
+        );
+
+        // The host switches to B before writing B's text: A's text must not be filed under B.
+        let b = plan_commit("flowchart LR\n  A --> B".into(), Some(1), seen.as_ref())
+            .with_block(Some("B".into()), true);
+        assert!(!b.text_changed);
+        assert_eq!(state.begin(&b), ViewContent::Placeholder);
+        assert!(state.is_awaiting_text());
+
+        // B's text arrives during the quiet window, so the effect defers it and must not
+        // remember it yet.
+        let queued = plan_commit("flowchart LR\n  B --> C".into(), Some(2), seen.as_ref())
+            .with_block(Some("B".into()), true);
+        assert!(queued.text_changed);
+        assert!(state.is_awaiting_text());
+
+        // Generation ends before the timer fires: the final commit still says the text is new.
+        let end = plan_commit("flowchart LR\n  B --> C".into(), Some(2), seen.as_ref())
+            .with_block(Some("B".into()), false);
+        assert!(end.text_changed, "the final text is not already committed");
+        assert_eq!(
+            state.content(&end, Ok(diagram(2.0))),
+            ViewContent::Diagram(diagram(2.0))
+        );
     }
 
     /// The late result of a superseded request must never reach the screen.
