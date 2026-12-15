@@ -153,7 +153,7 @@ jobs:
           set -euo pipefail
           cargo package --locked --allow-dirty --list > list.txt
           cat list.txt
-          for excluded in docs/adoption-review.md docs/correctness-audit.md docs/improvement-plan.md docs/review-checklist.md examples/demo/; do
+          for excluded in docs/adoption-review.md docs/correctness-audit.md docs/improvement-plan.md docs/review-checklist.md docs/beautiful-mermaid-integration-plan.md examples/demo/; do
             if grep -q "^$excluded" list.txt; then
               echo "::error::$excluded must not be packaged"
               exit 1

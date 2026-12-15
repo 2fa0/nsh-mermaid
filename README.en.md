@@ -81,6 +81,8 @@ Most Mermaid integrations spin up a WebView, Chromium, or Node.js just to draw a
 | **Family-aware categorical recoloring** | Seeds categorical scales from `accent` for pie, Git, journey, Gantt, quadrant, XY charts, timeline, and C4, using `quick-xml` post-processing to replace hardcoded stock palettes (such as Journey and C4) while preserving explicit user colors. |
 | **Multiple ways to run it** | NSH TSX `<MermaidDiagram />` and Rust `mermaid_view()`, standalone headless Rust crate (`--no-default-features`), terminal Unicode/ASCII renderer (`render_mermaid_ascii`), and a standalone `nsh-mermaid-cli` binary. |
 | **Streaming-safe** | `streaming` + `streamId` keep the last valid diagram while a fence is still being written (no error flashing), `debounceMs` collapses dozens of updates per second, and `fit="contain"` scales a diagram down to a narrow window. |
+| **Native XY charts** | `xychart-beta` gets its own pipeline: a dot grid, rounded bars, smooth curves, a legend and a monochromatic series scale; the terminal renderer draws bars with `█` and lines with `╭╮╰╯`, aligning CJK category labels by width. Unparsed syntax falls back to Merman, and `xychart_native(false)` restores that path. |
+| **Web theming and hover** | `SvgColorMode::CssVars` writes `var(--bg)` / `color-mix()`, so a browser can switch themes by editing root variables; `interactive(true)` adds pure-CSS `:hover` tooltips to native XY charts. PNG export refuses the CSS-variable mode instead of silently losing fills. |
 | **Rasters when you need them** | Optional `png` feature: `RenderedDiagram::to_png(scale)` rasterizes the final SVG with resvg, so themes, transparency and padding match the preview; the CLI writes files with `render -o *.png`. |
 | **Production details handled** | Automatic light/dark `theme="auto"` tracking in NSH, Mermaid v12 coverage across 34 diagram families, flowchart quote normalization with fallback Markdown XML/HTML entity decoding, typed SVG style overrides, and a 64-entry option-aware LRU cache. |
 
@@ -355,6 +357,8 @@ let custom = render_mermaid(
 - On failure, `diagnose(source)` returns the engine's structured diagnostic (code, plus a position when it maps back to your own text) without parsing the error string.
 - Use `with_overrides` to keep the resolved preset and replace individual colors; use `colors` or `mono` for a standalone palette.
 - Extract a palette directly from a Shiki / VS Code TextMate theme with `from_shiki_theme(&shiki_theme)` in Rust or `fromShikiTheme(theme)` in TSX.
+- With a theme file, call `from_shiki_theme_json(&json)`: JSONC comments and trailing commas are accepted, `scope` may be a comma string or an array, and 8-digit alpha colors are composited over `bg`.
+- XY chart switches: `interactive(true)` for hover tooltips, `color_mode(SvgColorMode::CssVars)` for CSS variables, `xychart_native(false)` for Merman's chart renderer.
 
 ### 4. Terminal ASCII / Unicode Rendering
 
@@ -414,11 +418,17 @@ nsh-mermaid-cli render - --format svg < diagram.mmd > out.svg   # pipe: source i
 nsh-mermaid-cli render diagram.mmd --format unicode      # terminal preview, no ANSI by default
 nsh-mermaid-cli render diagram.mmd -o dark.png --theme tokyo-night --transparent --scale 2
 nsh-mermaid-cli render diagram.mmd -o cjk.png --font-file /path/NotoSansCJKsc-Regular.otf
+nsh-mermaid-cli render diagram.mmd --format unicode --color auto   # follow the terminal; plain when redirected
+nsh-mermaid-cli render chart.mmd --format svg --bg '#0a1628' --fg '#60a5fa'        # Mono Mode
+nsh-mermaid-cli render chart.mmd --format svg --shiki-theme ./tokyo-night.json     # read a VS Code theme
+nsh-mermaid-cli render chart.mmd --format svg --theme tokyo-night --css-vars       # browser-side theming
+nsh-mermaid-cli render chart.mmd --format svg --interactive                        # XY chart hover tooltips
 ```
 
 **CLI rules & constraints**:
 - `--format` contradicting the `-o` extension is an error; existing output files are never overwritten.
 - `--scale` and `--font-file` are PNG-only (even `--scale 1` on SVG is refused); `--color` is terminal-only; a PNG whose font stack has no installed face reports it on `stderr`.
+- `--interactive` and `--css-vars` are SVG-only; `--css-vars` needs a themed palette (`--theme` preset, `--bg` / `--fg`, or `--shiki-theme`); `--shiki-theme` and `--theme` are mutually exclusive.
 - Unknown themes and unknown arguments fail with exit code `2` before reading stdin (`0` success, `1` render or I/O failure, `2` usage error).
 
 **JSON `strict` mode**: Add `"strict": true` to fail explicitly on configuration mistakes—unknown themes return `ok:false` with `errorCode:"unknown_theme"`, and parse failures include a stable error code plus `line` / `column` when the span maps back to your source text (raw text is parsed first before entity-decoding fallback, so leading blank lines, CRLF, and CJK text match editor coordinates). By default, decoding is lenient and malformed requests (missing `code` or invalid JSON) return `ok:false` with `errorCode:"invalid_json"`.

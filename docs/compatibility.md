@@ -15,7 +15,7 @@ Every row below points at a runnable sample in `tests/compatibility_test.rs`; ch
 | Terminal output | the ASCII/Unicode renderer draws the sample | test assertion per sample |
 | Visual comparison | a human put the official Mermaid render next to ours | recorded in `MANUAL_CHECKS`, see the table below |
 
-Diagram families with samples in the matrix: flowchart (including nested subgraphs, `classDef`, long CJK labels and `<br/>`), sequence, class, state, ER and quadrant charts. Terminal rendering covers flowcharts, state, sequence, class, ER, pie, gantt, mindmap and XY charts; `quadrantChart` is SVG-only and says so. "已对照 = 待补版本" means a comparison exists but its official Mermaid version and font setup were not recorded, so it does not claim parity yet.
+Diagram families with samples in the matrix: flowchart (including nested subgraphs, `classDef`, long CJK labels and `<br/>`), sequence, class, state, ER, XY chart (vertical and horizontal) and quadrant charts. Terminal rendering covers flowcharts, state, sequence, class, ER, pie, gantt, mindmap and XY charts; `quadrantChart` is SVG-only and says so. XY charts are drawn by the native pipeline (dot grid, rounded bars, smooth lines, monochromatic series colors) and fall back to Merman for any syntax it does not parse; set `RenderOptions::xychart_native(false)` to compare against Mermaid v12 pixel output. "已对照 = 待补版本" means a comparison exists but its official Mermaid version and font setup were not recorded, so it does not claim parity yet.
 
 Known limits: PNG output is macOS-verified for CJK glyphs and unverified on Linux/Windows fonts; no cross-platform pixel-identity promise. Rows and samples live in [`tests/compatibility_test.rs`](../tests/compatibility_test.rs); regenerate the tables with `cargo test --test compatibility_test -- --ignored --nocapture`.
 
@@ -53,6 +53,8 @@ Known limits: PNG output is macOS-verified for CJK glyphs and unverified on Linu
 | Class | 成员、方法、关系与泛型 | `class-basic` | ✅ | ✅ | 待补版本 | 无 |
 | State | 初始状态、带标签迁移、复合状态 | `state-basic` | ✅ | ✅ | 待补版本 | 无 |
 | State | `choice` 与 `note` | `state-choice` | ✅ | ✅ | 待补版本 | 无 |
+| XYChart | 竖向柱 + 折线、坐标轴标题、图例 | `xychart-vertical` | ✅ | ✅ | 待补版本 | 原生渲染器：无坐标轴线与刻度线、点阵网格、同色系多系列色板 |
+| XYChart | 横向柱状图与中文分类标签 | `xychart-horizontal` | ✅ | ✅ | 待补版本 | 原生渲染器：右侧圆角横向柱、分类标签按中文字宽右对齐 |
 | QuadrantChart | 象限图（终端不支持，SVG 支持） | `quadrant-chart` | ✅ | ❌ | 待补版本 | 终端渲染器不支持该类型，SVG 正常 |
 | Er | 关系基数与实体属性 | `er-basic` | ✅ | ✅ | 待补版本 | 无 |
 
@@ -73,6 +75,8 @@ Known limits: PNG output is macOS-verified for CJK glyphs and unverified on Linu
 | `state-basic` | 未记录 | 未记录 | 无 |
 | `state-choice` | 未记录 | 未记录 | 无 |
 | `er-basic` | 未记录 | 未记录 | 无 |
+| `xychart-vertical` | 未记录 | 未记录 | 原生渲染器：无坐标轴线与刻度线、点阵网格、同色系多系列色板 |
+| `xychart-horizontal` | 未记录 | 未记录 | 原生渲染器：右侧圆角横向柱、分类标签按中文字宽右对齐 |
 | `quadrant-chart` | 未记录 | 未记录 | 终端渲染器不支持该类型，SVG 正常 |
 
 做对照时固定官方版本、主题和字体，否则排版差异说明不了任何问题；版本或字体没记下来的行，矩阵里只算"待补版本"，不算"是"。

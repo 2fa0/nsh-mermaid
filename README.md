@@ -81,6 +81,8 @@ open diagram.svg          # Windows: start diagram.svg
 | **全图表分类色板重着色** | 由 `accent` 自动派生分类色板用于 pie、Git、journey、Gantt、quadrant、XY chart、timeline 与 C4，并借助 `quick-xml` 替换 Journey / C4 等内置硬编码配色（保留源码手写色值）。 |
 | **多种接入方式** | 同时提供 NSH TSX `<MermaidDiagram />`、NSH Rust `mermaid_view()`、零 NSH 依赖纯 Rust 无头库、终端 Unicode / ASCII 渲染器及独立 CLI `nsh-mermaid-cli`。 |
 | **流式接入** | `streaming` + `streamId` 让还没写完的半截源码保留上一张有效的图（不再闪错误），`debounceMs` 合并每秒几十次的更新；`fit="contain"` 在窄窗口等比缩小。 |
+| **原生 XY Chart 渲染** | `xychart-beta` 走专用管线：点阵网格、顶部圆角柱、平滑曲线、图例与同色系多系列色板；终端侧用 `█` 与 `╭╮╰╯` 画柱线，横向图表按中文字宽对齐分类标签。解析不了的语法自动回退 Merman，`xychart_native(false)` 可切回原管线。 |
+| **Web 换肤与交互** | `SvgColorMode::CssVars` 把颜色写成 `var(--bg)` / `color-mix()`，浏览器改根节点变量即可换主题；`interactive(true)` 给原生 XY Chart 加纯 CSS `:hover` 气泡。PNG 会明确拒绝 CSS 变量模式，不会静默丢色。 |
 | **可导出 PNG** | 可选 `png` feature：`RenderedDiagram::to_png(scale)` 用 resvg 栅格化最终 SVG，主题、透明背景与留白和预览一致；CLI 可用 `render -o *.png` 直接出图。 |
 | **覆盖生产细节** | NSH 内 `theme="auto"` 自动响应浅色 / 深色切换；覆盖 Mermaid v12 的 34 类图表；支持流程图引号规范化、失败重试式 XML / HTML 实体解码、类型化 SVG 样式覆写及 64 项配置感知 LRU 缓存。 |
 
@@ -354,6 +356,8 @@ let custom = render_mermaid(
 - 解析失败时可用 `diagnose(source)` 获取结构化诊断（错误码与可映射时的行列位置），不必解析错误字符串。
 - 使用 `with_overrides` 可按字段覆盖解析后的预设配色；使用 `colors` 或 `mono` 可设置独立配色。
 - 在 Rust 中可通过 `from_shiki_theme(&shiki_theme)`、在 TSX 中可通过 `fromShikiTheme(theme)` 直接从 Shiki / VS Code TextMate 主题提取配色。
+- 有主题 JSON 文件时直接用 `from_shiki_theme_json(&json)`：允许 JSONC 注释与尾逗号，`scope` 支持逗号串或数组，8 位带 Alpha 的选区色会按 `bg` 混合成实色。
+- XY Chart 相关开关：`interactive(true)` 输出悬停气泡，`color_mode(SvgColorMode::CssVars)` 输出 CSS 变量，`xychart_native(false)` 回到 Merman 的 XY Chart 渲染器。
 
 ### 4. 终端 ASCII / Unicode 渲染
 
@@ -413,11 +417,17 @@ nsh-mermaid-cli render - --format svg < diagram.mmd > out.svg   # 管道：源�
 nsh-mermaid-cli render diagram.mmd --format unicode      # 终端预览，默认无 ANSI
 nsh-mermaid-cli render diagram.mmd -o dark.png --theme tokyo-night --transparent --scale 2
 nsh-mermaid-cli render diagram.mmd -o cjk.png --font-file /path/NotoSansCJKsc-Regular.otf
+nsh-mermaid-cli render diagram.mmd --format unicode --color auto   # 按终端能力选颜色，重定向时保持纯文本
+nsh-mermaid-cli render chart.mmd --format svg --bg '#0a1628' --fg '#60a5fa'        # Mono 模式
+nsh-mermaid-cli render chart.mmd --format svg --shiki-theme ./tokyo-night.json     # 直接读 VS Code 主题
+nsh-mermaid-cli render chart.mmd --format svg --theme tokyo-night --css-vars       # 浏览器端换肤
+nsh-mermaid-cli render chart.mmd --format svg --interactive                        # XY Chart 悬停气泡
 ```
 
 **参数与行为约束**：
 - `--format` 与 `-o` 的扩展名冲突会报错；已有输出文件一律不覆盖。
 - `--scale` 与 `--font-file` 仅对 PNG 生效（对 SVG 传 `--scale` 也会报错）；`--color` 仅对终端输出生效；PNG 字体栈全部未命中时会在 `stderr` 提示。
+- `--interactive` 与 `--css-vars` 仅对 SVG 生效；`--css-vars` 需要带色板的主题（`--theme` 预设、`--bg` / `--fg` 或 `--shiki-theme`）；`--shiki-theme` 与 `--theme` 互斥。
 - 未知主题与未知参数在读取 stdin 前即返回退出码 `2`（`0` 成功，`1` 渲染或 IO 失败，`2` 用法错误）。
 
 **JSON `strict` 模式**：请求中传入 `"strict": true` 可让配置错误显式失败——拼错主题返回 `ok:false` 与 `errorCode:"unknown_theme"`，解析失败附带稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。默认模式下宽松解析，无法反序列化（如缺少 `code` 或 JSON 损坏）时返回 `ok:false` 与 `errorCode:"invalid_json"`。

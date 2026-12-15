@@ -6,6 +6,12 @@
 
 ### 新增
 
+- **原生 XY Chart**：`xychart-beta`（含 `horizontal`、分类 / 数值轴、柱线混合）改由专用管线渲染——点阵网格、圆角柱、平滑曲线、图例与基于 `accent` 的同色系多系列色板；终端侧用 `█` / `╭╮╰╯` 绘制。无法识别的语法（`%%{init}%%`、YAML frontmatter、未知指令、空系列）自动回退 Merman，`RenderOptions::xychart_native(false)` 可显式切回。
+- **CSS 变量换肤模式**：`SvgColorMode::CssVars` 与 CLI `--css-vars` 把颜色写成 `var(--bg)` / `color-mix()`，浏览器改根节点变量即可换肤；`resvg` 无法解析，`to_png_with()` 与 CLI 对 PNG 明确报错。
+- **XY Chart 悬停气泡**：`RenderOptions::interactive(true)` / CLI `--interactive`，纯 CSS `:hover`，同一 X 刻度的多条折线合并为一张对比气泡。
+- **Shiki 主题 JSON 直读**：`from_shiki_theme_json()` / `ShikiTheme::from_json()`，支持 JSONC 注释与尾逗号、逗号串或数组形式的 `scope`、8 位 Alpha 色的背景混合；`token_color()` 先精确匹配再按点号前缀双向匹配。
+- **终端颜色自动检测**：`ColorMode::Auto` 与 `detect_color_mode()`，按 `NO_COLOR`、TTY、`COLORTERM`、`TERM` 选深度；CLI 新增 `--color auto|html`、`--bg`、`--fg`、`--shiki-theme`。
+- **终端正交布线门禁**：`ascii::validate::{find_diagonal_lines, assert_no_diagonals}`，对 Flowchart / State / Sequence / Class / ER / XY Chart 样例断言无斜线布线（节点标签内的 `/` 不计）。
 - **流式显示**：`streaming` / `streamId` / `debounceMs`，半截图不覆盖上一张有效图；持续输入最多每 600 ms 提交一次（`max(600 ms, debounceMs)`）。
 - **提交计数**：`showStreamStats`（TSX `showStreamStats`）在组件下方显示提交次数、当前视图状态（diagram / placeholder / error）与耗时。
 - **正文版本**：`streamVersion`（TSX `streamVersion`）——两条消息正文相同时，靠版本而不是字符串判断"这段正文属于哪条消息"。
@@ -19,6 +25,13 @@
 
 ### 变更
 
+- `AsciiTheme` 新增 `accent` 字段（供多系列终端图表派生色板）；`ColorMode` 新增 `Auto` 变体，逐字段构造 `AsciiTheme` 字面量或对 `ColorMode` 做穷尽匹配的调用方需要补上新增项。
+- `RenderOptions` 新增 `color_mode` / `interactive` / `xychart_native`，用 `..Default::default()` 构造的调用方不受影响。
+- `RenderError` 新增 `TooLarge`：终端图表按数据量申请画布，超出预算时返回这个变体而不是尝试分配，穷尽匹配 `RenderError` 的调用方需要补一项。
+- 缓存键按原始 `padding` 区分"未指定"与"显式零"：原生图表把默认值算作 16px，Merman 对经典主题算作 0，按解析后的值做键会把两次渲染合成一条缓存。
+- `AsciiCanvas` 的自动扩容也纳入单边与总格数预算；写入越界的文本被丢弃，图表在分配前先核算尺寸并返回 `RenderError::TooLarge`。
+- `svg::apply_css_vars_with_source()` 让换肤知道 Mermaid 源码里声明了哪些 `style` / `linkStyle` 属性，并按元素保护它们；原有 `apply_css_vars_with_colors()` 保持行为不变。
+- `xychart::ascii::render()` 返回 `Result<String, RenderError>`；`xychart::layout` 拆出 `layout_with()`，并由 `PositionedXYChart::typography` 记录本次渲染的字号。
 - `ViewState::content(&Commit, …)`：`code` / `stream_id` / `streaming` / `text_changed` 一起提交，块切换但新文本未到时不会把上一张图记到新块名下。
 - 主题解析统一到 `preprocess::parse_input`：SVG、终端、诊断三处用同一套裁剪、引号规范化与实体重试顺序。
 - CLI 拆成 `args` / `protocol` / `file` 三个模块；用法错误退出码 2，渲染或 IO 失败退出码 1。
@@ -27,6 +40,34 @@
 ### 修复
 
 - 两条消息正文相同时不再永久占位；消息切换后旧图也不会在主题变化时重新进入新消息（`ViewState` 记住"等待新正文"）。
+- XY Chart 刻度循环在数值轴跨度极小而量级极大（如 `1e16 --> 1e16+2`）时不再原地追加同一刻度直至耗尽内存：步长必须有限且大于零、下一项必须严格递增，并限制最大刻度数。
+- 终端 XY Chart 的画布先核算尺寸再分配，超出统一预算时返回 `RenderError::TooLarge`；竖图柱组的分隔符先扣除再分配柱宽，横图每个分类至少占满全部柱系列的行数，柱组不再跨分类覆盖数据或坐标轴。
+- CSS 变量替换不再在 `#` 后的多字节字符中间切片（`#a中文 { … }` 曾直接 panic），并且只改写声明值：选择器与 `url(#…)` 引用保持原样。
+- CSS 换肤先处理渲染器生成的颜色，再注入自定义 CSS，用户显式写的固定色不再跟随主题变化，形如 `#fafafa` 的选择器也不会被改成 `var(…)`。
+- 原生 XY 图解析器先取引号标题再找列表边界：`x-axis "月份 [UTC]" [Jan, Feb]` 的 UTC 不再顶掉真实分类；列表或指令后出现多余内容时回退 Merman，而不是静默丢弃。
+- 全负数柱形图（如 `bar [-20, -10]`）的基线限制在有效数值范围内，柱体不再画到标题和图例上。
+- 原生 XY 图尊重 `font_size` / `fontSize`：字号进入文字测量、留白与最终 SVG，轴标签、标题与图例按同一组尺寸绘制。
+- 刻度标签按刻度间距选精度，必要时用科学计数法；悬停值与 `data-value` 保留有效数字，`data-value` 可往返解析。
+- 同一页面内联多张 XY 图时，系列色与悬停气泡规则不再互相覆盖：每张图的颜色变量落在自己的根元素上。
+- 终端正交布线检查用上下框线确定节点内部区间，两节点之间的斜线不再被当作标签内容而漏检。
+- Shiki 主题中只设字体样式的规则不再挡住后续提供前景色的规则。
+- Worker 复用同一进程时，`padding` 未指定与显式 `0` 不再共用缓存条目（实测 752 与 720 不再互换）。
+- 终端图表的标题、轴标题、图例与数值标签宽度计入画布预算：17,000 字符的标题返回 `RenderError::TooLarge`，不再输出 17,000 列。
+- 终端竖图的最小列宽按最长分类名确定，英文月份不再挤成 `SeptemNovembDecemb`。
+- 数值轴标签按插值结果保留有效数字：`x-axis 0 --> 5` 显示 0、2.5、5，气泡标题为 `2.5: 2`。
+- 极小刻度与气泡值保留有效数字并按需使用科学计数法（`5e-7`、`1e-10`），指数的正负号不参与千分位分组。
+- 单点折线系列始终绘制可见圆点；此前同一张图里有超过 12 个点的系列会让它只剩一条 `M` 指令。
+- 超出显式数值范围的数据裁剪在绘图区内：柱、折线与悬停命中区不再覆盖标题和图例，原始数值（`data-value`、气泡）不变。
+- CSS 换肤不再改写 Mermaid 源码里 `style`/`linkStyle` 声明的固定色；画布背景直接输出 `var(--bg)`，换肤仍然生效。
+- 数值轴尾部多余的引号文本、第二个箭头或垃圾内容回退 Merman，不再覆盖轴标题。
+- 交互折线按数据点索引聚合气泡：6,100 个点的相邻分类不再合并，分组由平方级降为线性。
+- 终端正交检测按显示列比较边框，`中文/路径` 这类标签不再误报；边框区间只在节点自身所在的行块内生效，同宽的其他框线不会再掩盖节点间的斜线。
+- 快速入门示例补齐 `MermaidTheme` 导入，整块代码可单独复制编译。
+- 刻度小数位改为纯相对容差，极小步长不再被判成整数：`1 --> 1.0000000005` 的轴标签互不相同，`x-axis` 数值分类同样按插值结果取值。
+- 并列式数值范围不再当作退化区间（`0 --> 1e-16` 的柱体恢复真实高度），SVG 与终端一致。
+- 平滑折线的贝塞尔控制点夹在绘图区内：曲线（含阴影）不再绕过被夹取的数据点越界进入图例或标题。
+- 换肤保护改为按元素声明：只有 `style` 指定的节点属性、`linkStyle` 指定的边属性及其 `__<hex>` 标记保持固定色，其余节点文字仍随 `--fg` 换肤；同时识别 `;` 分隔的多条样式语句。
+- 终端画布按每个标签的实际起点加宽度计算右边界，超限返回 `RenderError::TooLarge`；CLI 不再为“画布过大”追加“该图类型不支持终端”的误导提示。
 - 大整数 `id`（超过 2^53）原样回传，不再被舍入成同一个浮点值。
 - 单次模式的非法 UTF-8 输入返回一条 `invalid_json` 响应，而不是空 stdout。
 - 文件写入中途失败会删除自己创建的目标文件，重试可成功，已有文件不受影响。

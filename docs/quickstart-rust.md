@@ -81,7 +81,7 @@ let text = render_mermaid_ascii(source, &AsciiRenderOptions::default())?;
 println!("{text}");
 ```
 
-`AsciiRenderOptions::default()` 是 Unicode 线框；`.use_ascii(true)` 换成纯 ASCII，`.color_mode(ColorMode::TrueColor)` 加颜色。终端渲染器支持流程图、状态图、时序图、类图、ER 图、饼图、甘特图、思维导图和 XY 图，其它类型会直接报错而不是画半张。
+`AsciiRenderOptions::default()` 是 Unicode 线框；`.use_ascii(true)` 换成纯 ASCII，`.color_mode(ColorMode::TrueColor)` 加颜色，`.color_mode(ColorMode::Auto)` 交给终端自己判断（重定向到文件时保持纯文本）。终端渲染器支持流程图、状态图、时序图、类图、ER 图、饼图、甘特图、思维导图和 XY 图，其它类型会直接报错而不是画半张。
 
 ## 7. 不想装 Rust 依赖时
 
@@ -107,6 +107,34 @@ nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", de
 ```
 
 接口在 `0.4.0` 标签发布前不保证兼容；`0.4.0` 把 `MermaidViewProps` 的字段从 23 个扩到 31 个，逐字段写结构体字面量的代码需要补 `..Default::default()`，迁移示例见 README。
+
+## XY 图、主题 JSON 与浏览器换肤（0.4.0 起）
+
+```rust
+use nsh_mermaid::{
+    DiagramColors, MermaidTheme, RenderOptions, SvgColorMode, from_shiki_theme_json,
+};
+
+// 这一块可以单独复制：所有名字都在上面的 `use` 里，读取主题文件用的是 `Box<dyn Error>`。
+fn xy_and_themes() -> Result<(), Box<dyn std::error::Error>> {
+    // XY 图默认走原生渲染器：点阵网格、圆角柱、平滑曲线、同色系多系列色板。
+    let chart = RenderOptions::with_theme(MermaidTheme::TokyoNight)
+        .interactive(true)          // 纯 CSS 悬停气泡
+        .xychart_native(true);      // 需要和 Mermaid v12 逐像素比对时改为 false
+
+    // 直接读 VS Code / Shiki 主题文件（JSONC 注释、尾逗号、8 位 Alpha 色都能处理）。
+    let colors: DiagramColors = from_shiki_theme_json(&std::fs::read_to_string("theme.json")?)?;
+    let themed = RenderOptions::default().colors(colors);
+
+    // 浏览器端换肤：输出 var(--bg) 与 color-mix()，改根节点变量即可，无需重新渲染。
+    let web = RenderOptions::with_theme(MermaidTheme::TokyoNight)
+        .color_mode(SvgColorMode::CssVars);
+
+    // PNG 只能栅格化 SvgColorMode::Resolved 的产物；CssVars 会返回 PngError::CssVariables。
+    let _ = (chart, themed, web);
+    Ok(())
+}
+```
 
 ## 遇到问题
 

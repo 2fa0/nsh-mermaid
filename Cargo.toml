@@ -7,7 +7,11 @@ rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/2fa0/nsh-mermaid"
 readme = "README.md"
-exclude = ["/.github/", "/examples/demo/"]
+exclude = [
+  "/.github/",
+  "/examples/demo/",
+  "/docs/beautiful-mermaid-integration-plan.md",
+]
 description = "Render Mermaid diagrams to SVG, PNG or terminal text in Rust. No browser or Node.js required. Includes a CLI and Native Shell components."
 keywords = ["mermaid", "diagram", "svg", "cli", "nsh"]
 categories = ["gui", "rendering", "visualization"]
