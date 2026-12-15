@@ -14,6 +14,13 @@ use nsh_mermaid::{
 
 const FLOWCHART: &str = "flowchart LR\n  A[输入] --> B[渲染] --> C[完成]";
 
+/// The render cache is process-global and these tests clear it. Run in parallel, one test's
+/// `clear_render_cache()` can land between another's render and its `render_cache_len()`.
+fn cache_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn too_large(err: &RenderError) -> &str {
     match err {
         RenderError::TooLarge(message) => message,
@@ -31,6 +38,7 @@ fn a_default_budget_is_on_for_every_render() {
 
 #[test]
 fn the_source_ceiling_refuses_the_input_before_anything_parses() {
+    let _guard = cache_lock();
     clear_render_cache();
     let options = RenderOptions::default().max_source_bytes(Some(32));
     let err = render_mermaid(FLOWCHART, &options).expect_err("over the source ceiling");
@@ -54,6 +62,7 @@ fn the_source_ceiling_refuses_the_input_before_anything_parses() {
 
 #[test]
 fn the_svg_ceiling_refuses_the_output_before_it_is_base64_encoded() {
+    let _guard = cache_lock();
     clear_render_cache();
     let options = RenderOptions::default().max_svg_bytes(Some(64));
     let err = render_mermaid(FLOWCHART, &options).expect_err("over the SVG ceiling");
@@ -68,6 +77,7 @@ fn the_svg_ceiling_refuses_the_output_before_it_is_base64_encoded() {
 
 #[test]
 fn a_cache_hit_obeys_the_callers_output_ceiling() {
+    let _guard = cache_lock();
     clear_render_cache();
     let rendered = render_mermaid(FLOWCHART, &RenderOptions::default()).expect("renders");
     assert_eq!(render_cache_len(), 1);
@@ -87,6 +97,7 @@ fn a_cache_hit_obeys_the_callers_output_ceiling() {
 
 #[test]
 fn limits_do_not_split_the_cache() {
+    let _guard = cache_lock();
     clear_render_cache();
     let first = RenderOptions::default()
         .timeout(Some(Duration::from_secs(10)))
@@ -121,6 +132,7 @@ fn a_cancelled_operation_stops_with_a_stable_message() {
 
 #[test]
 fn a_zero_deadline_times_the_render_out() {
+    let _guard = cache_lock();
     clear_render_cache();
     let options = RenderOptions::default().timeout(Some(Duration::ZERO));
     match render_mermaid_uncached(FLOWCHART, &options) {
@@ -135,6 +147,7 @@ fn a_zero_deadline_times_the_render_out() {
 
 #[test]
 fn a_render_inside_its_deadline_keeps_working() {
+    let _guard = cache_lock();
     clear_render_cache();
     let options = RenderOptions::default().timeout(Some(Duration::from_secs(30)));
     let rendered = render_mermaid(FLOWCHART, &options).expect("renders inside the deadline");
