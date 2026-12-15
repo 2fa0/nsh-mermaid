@@ -111,15 +111,19 @@ fn layout_vertical(chart: &XYChart, t: Typography) -> PositionedXYChart {
     let data_count = chart.data_count().max(1);
     let x_scale = |index: usize| left + (index as f32 + 0.5) * (plot_w / data_count as f32);
     let band_width = plot_w / data_count as f32;
-    // Only a true zero span is degenerate. Treating anything below f64::EPSILON as zero made a
-    // 1e-16 range ("0 --> 1e-16") scale to 1.0, and the only non-zero bar got zero height.
-    let span = if y_max == y_min { 1.0 } else { y_max - y_min };
     // Data can exceed an explicit range (`y-axis 0 --> 10` with `bar [20]`). Clamping keeps bars,
     // lines and their hover areas inside the plot instead of painting over the title and legend;
     // the data value itself is untouched, so tooltips and `data-value` stay exact.
     let y_scale = |value: f64| {
-        let t = (value - y_min) / span;
-        (top + plot_h - (t as f32) * plot_h).clamp(top, top + plot_h)
+        let offset = axis_fraction(value, y_min, y_max) as f32 * plot_h;
+        let y = top + plot_h - offset;
+        if y.is_finite() {
+            y.clamp(top, top + plot_h)
+        } else if offset > 0.0 {
+            top
+        } else {
+            top + plot_h
+        }
     };
 
     let category_labels = chart.category_labels(data_count);
@@ -263,9 +267,17 @@ fn layout_horizontal(chart: &XYChart, t: Typography) -> PositionedXYChart {
 
     // Only a true zero span is degenerate. Treating anything below f64::EPSILON as zero made a
     // 1e-16 range ("0 --> 1e-16") scale to 1.0, and the only non-zero bar got zero height.
-    let span = if y_max == y_min { 1.0 } else { y_max - y_min };
-    let value_scale =
-        |value: f64| (left + ((value - y_min) / span) as f32 * plot_w).clamp(left, left + plot_w);
+    let value_scale = |value: f64| {
+        let offset = axis_fraction(value, y_min, y_max) as f32 * plot_w;
+        let x = left + offset;
+        if x.is_finite() {
+            x.clamp(left, left + plot_w)
+        } else if offset < 0.0 {
+            left
+        } else {
+            left + plot_w
+        }
+    };
     let band_height = plot_h / data_count as f32;
     let cat_scale = |index: usize| top + (index as f32 + 0.5) * band_height;
 
@@ -375,6 +387,25 @@ pub(crate) fn bar_baseline(min: f64, max: f64) -> f64 {
         0.0f64.clamp(min, max)
     } else {
         min
+    }
+}
+
+/// Where `value` sits between `min` and `max`, as a fraction of the axis, without overflowing.
+///
+/// Clip before dividing. Only halve overflowing spans, since halving subnormal
+/// values can collapse a nonzero axis to a point.
+pub(crate) fn axis_fraction(value: f64, min: f64, max: f64) -> f64 {
+    if !min.is_finite() || !max.is_finite() || !value.is_finite() || max <= min || value <= min {
+        return 0.0;
+    }
+    if value >= max {
+        return 1.0;
+    }
+    let span = max - min;
+    if span.is_finite() {
+        (value - min) / span
+    } else {
+        (value / 2.0 - min / 2.0) / (max / 2.0 - min / 2.0)
     }
 }
 
@@ -556,10 +587,17 @@ pub fn nice_ticks(min: f64, max: f64) -> (Vec<f64>, f64) {
         return (vec![0.0], 1.0);
     }
     let range = max - min;
-    if !range.is_finite() || range <= 0.0 {
+    if range <= 0.0 {
         return (vec![min], 1.0);
     }
-    let raw_interval = range / 6.0;
+    let raw_interval = if range.is_finite() {
+        range / 6.0
+    } else {
+        max / 6.0 - min / 6.0
+    };
+    if raw_interval == 0.0 {
+        return (vec![min, max], range);
+    }
     let magnitude = 10f64.powf(raw_interval.log10().floor());
     let residual = raw_interval / magnitude;
     let nice_interval = if residual <= 1.5 {

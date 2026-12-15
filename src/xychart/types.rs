@@ -172,13 +172,28 @@ impl XYChart {
             return categories.clone();
         }
         if let Some((min, max)) = self.x_axis.range {
-            let step = if count > 1 {
-                (max - min) / (count as f64 - 1.0)
+            let intervals = count.saturating_sub(1).max(1) as f64;
+            let span = max - min;
+            let step = if span.is_finite() {
+                span / intervals
             } else {
-                0.0
+                max / intervals - min / intervals
             };
             return (0..count)
-                .map(|index| format_axis_value(min + step * index as f64, step))
+                .map(|index| {
+                    // Preserve both endpoints even when the full span overflows.
+                    let t = index as f64 / intervals;
+                    let value = if index == 0 {
+                        min
+                    } else if index == count - 1 {
+                        max
+                    } else if span.is_finite() {
+                        min + span * t
+                    } else {
+                        min * (1.0 - t) + max * t
+                    };
+                    format_axis_value(value, step)
+                })
                 .collect();
         }
         (1..=count).map(|index| index.to_string()).collect()
@@ -382,7 +397,14 @@ pub fn format_axis_value(value: f64, step: f64) -> String {
         return "0".to_owned();
     }
     if magnitude >= 1e9 {
-        return format!("{value}");
+        let text = format!("{value}");
+        // A 1e308 tick is 309 digits: scientific notation keeps the label, and the plot width
+        // it reserves, usable.
+        return if text.len() > 24 {
+            format!("{value:e}")
+        } else {
+            text
+        };
     }
     // The step sets how many ticks are distinguishable, the value itself how many its own digits
     // need: an axis running 1.5, 3.5, 5.5 has an integer step and still needs one decimal.

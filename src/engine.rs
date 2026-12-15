@@ -23,7 +23,7 @@ use crate::svg::{
 pub use crate::theme::MermaidTheme;
 use crate::theme::directive::render_config_json;
 use crate::theme::{DiagramColors, ResolvedPalette};
-use crate::xychart::render_xychart_svg;
+use crate::xychart::{XychartOutcome, render_xychart_svg_controlled};
 
 /// Output of a headless Mermaid-to-SVG render.
 #[derive(Debug, Clone, PartialEq)]
@@ -170,20 +170,27 @@ pub fn render_mermaid_uncached_controlled(
     // and fall through to Merman for anything it does not recognise.
     if family == DiagramType::XYChart && options.xychart_native {
         let chart_palette = chart_palette(options, palette.as_ref());
-        let rendered = render_xychart_svg(
-            input.first(),
-            &chart_palette,
-            explicit_colors.as_ref(),
-            options,
-        )
-        .rendered()
-        .or_else(|| {
-            input.second().and_then(|decoded| {
-                render_xychart_svg(decoded, &chart_palette, explicit_colors.as_ref(), options)
-                    .rendered()
-            })
-        });
+        let mut rendered = None;
+        for candidate in [Some(input.first()), input.second()].into_iter().flatten() {
+            match render_xychart_svg_controlled(
+                candidate,
+                &chart_palette,
+                explicit_colors.as_ref(),
+                options,
+                control,
+            ) {
+                Ok(XychartOutcome::Rendered(svg)) => {
+                    rendered = Some(svg);
+                    break;
+                }
+                Ok(XychartOutcome::FallbackToMerman) => {}
+                Err(cancelled) => return Err(cancelled_error(cancelled)),
+            }
+        }
         if let Some(svg) = rendered {
+            // The chart finished after a newer request superseded it: do not spend the canvas
+            // pass or the cache write on a result that will be dropped.
+            control_cancelled(control)?;
             return finish_native_chart_svg(svg, options, &chart_palette);
         }
     }

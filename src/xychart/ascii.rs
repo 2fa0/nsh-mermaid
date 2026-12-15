@@ -137,14 +137,11 @@ fn axis_range(chart: &XYChart) -> (f64, f64) {
 }
 
 fn value_to_step(value: f64, range: (f64, f64), steps: usize) -> usize {
-    // Only a true zero span is degenerate; see `layout` for why an epsilon test is wrong.
-    let span = if range.1 == range.0 {
-        1.0
-    } else {
-        range.1 - range.0
-    };
-    let t = (value - range.0) / span;
-    ((t * (steps.saturating_sub(1)) as f64).round() as usize).min(steps.saturating_sub(1))
+    // `(value - min) / (max - min)` is `inf / inf` for a `-1e308 ..= 1e308` axis; the shared
+    // fraction computes the same position without overflowing.
+    let t = super::layout::axis_fraction(value, range.0, range.1);
+    let last = steps.saturating_sub(1);
+    ((t * last as f64).round() as usize).min(last)
 }
 
 fn bar_series_of(chart: &XYChart) -> Vec<(usize, &Vec<f64>)> {
@@ -233,8 +230,11 @@ fn render_vertical(
 
     let has_title = chart.title.is_some();
     let has_x_title = chart.x_axis.title.is_some();
+    let has_y_title = chart.y_axis.title.is_some();
     let has_legend = chart.series.len() > 1;
-    let plot_top = usize::from(has_title) * 2 + usize::from(has_legend);
+    // The value axis title has no room to be rotated, so it sits above the plot instead of
+    // being dropped: the terminal output keeps every label the SVG output shows.
+    let plot_top = usize::from(has_title) * 2 + usize::from(has_legend) + usize::from(has_y_title);
     let plot_left = y_gutter + 1;
     let total_w = plot_left
         .saturating_add(band_w.saturating_mul(data_count))
@@ -255,6 +255,10 @@ fn render_vertical(
         let width = str_display_width(label);
         content_w = content_w.max(band_center(index).saturating_sub(width / 2) + width);
     }
+    if let Some(title) = &chart.y_axis.title {
+        let start = centered_start(plot_left, band_w.saturating_mul(data_count), title);
+        content_w = content_w.max(start + str_display_width(title));
+    }
     let (total_w, total_h) = canvas_size(total_w, total_h, content_w)?;
     let mut canvas = chart_canvas(total_w, total_h);
 
@@ -265,6 +269,10 @@ fn render_vertical(
     if has_legend {
         let row = usize::from(has_title);
         draw_legend(&mut canvas, chart, glyphs, palette, row, total_w);
+    }
+    if let Some(title) = &chart.y_axis.title {
+        let start = centered_start(plot_left, band_w.saturating_mul(data_count), title);
+        canvas.write_text(start, plot_top.saturating_sub(1), title, CharRole::Text);
     }
 
     // Y axis and its tick labels, right-aligned in the gutter.
@@ -323,9 +331,15 @@ fn render_vertical(
         // The separators come out of the band before the bars are split, so a group can never
         // reach into the neighbouring category or the value axis.
         let (single_bar_w, group_w) = vertical_bar_metrics(band_w, bar_count);
-        let base_step = value_to_step(bar_baseline(range.0, range.1), range, plot_h);
+        let baseline = bar_baseline(range.0, range.1);
+        let base_step = value_to_step(baseline, range, plot_h);
         for (bar_index, (color_index, data)) in bar_series.iter().enumerate() {
             for (index, value) in data.iter().enumerate() {
+                // A bar exactly on the baseline has no height; drawing one cell for it made a
+                // zero bar indistinguishable from a small positive one.
+                if *value == baseline {
+                    continue;
+                }
                 let center = band_center(index);
                 let group_left = center.saturating_sub(group_w / 2);
                 let bar_left = group_left + bar_index * (single_bar_w + 1);
@@ -404,9 +418,12 @@ fn render_horizontal(
     let plot_h = band_h.saturating_mul(data_count);
 
     let has_title = chart.title.is_some();
+    let has_x_title = chart.x_axis.title.is_some();
     let has_y_title = chart.y_axis.title.is_some();
     let has_legend = chart.series.len() > 1;
-    let plot_top = usize::from(has_title) * 2 + usize::from(has_legend);
+    // The category axis title would be rotated on the left in SVG; in a terminal cell grid it
+    // sits above the plot instead, so the horizontal chart keeps both titles.
+    let plot_top = usize::from(has_title) * 2 + usize::from(has_legend) + usize::from(has_x_title);
     let plot_left = cat_gutter + 1;
     let x_axis_row = plot_top.saturating_add(plot_h);
     let total_h = plot_top
@@ -419,7 +436,10 @@ fn render_horizontal(
         .iter()
         .map(|tick| format_axis_value(*tick, value_step))
         .collect();
-    let text_w = text_width(chart);
+    let mut text_w = text_width(chart);
+    if let Some(title) = &chart.x_axis.title {
+        text_w = text_w.max(plot_left.saturating_add(str_display_width(title)));
+    }
     let (total_w, total_h) = loop {
         let mut end = 0;
         let mut fits = true;
@@ -449,6 +469,10 @@ fn render_horizontal(
     if has_legend {
         let row = usize::from(has_title);
         draw_legend(&mut canvas, chart, glyphs, palette, row, total_w);
+    }
+    if let Some(title) = &chart.x_axis.title {
+        let start = centered_start(plot_left, plot_w, title);
+        canvas.write_text(start, plot_top.saturating_sub(1), title, CharRole::Text);
     }
 
     let band_mid = |index: usize| plot_top + band_h * index + band_h / 2;
@@ -499,9 +523,14 @@ fn render_horizontal(
     if !bar_series.is_empty() {
         let bar_count = bar_series.len();
         let group_h = bar_count;
-        let base_col = value_to_col(bar_baseline(range.0, range.1));
+        let baseline = bar_baseline(range.0, range.1);
+        let base_col = value_to_col(baseline);
         for (bar_index, (color_index, data)) in bar_series.iter().enumerate() {
             for (index, value) in data.iter().enumerate() {
+                // A bar exactly on the baseline has no length; see the vertical renderer.
+                if *value == baseline {
+                    continue;
+                }
                 let center = band_mid(index);
                 let group_top = center.saturating_sub(group_h / 2);
                 let row = group_top + bar_index;
@@ -747,15 +776,19 @@ fn text_width(chart: &XYChart) -> usize {
     if let Some(title) = &chart.title {
         width = width.max(str_display_width(title));
     }
-    let axis_title = if chart.horizontal {
-        chart.y_axis.title.as_ref()
-    } else {
-        chart.x_axis.title.as_ref()
-    };
-    if let Some(title) = axis_title {
+    // Both axis titles count: one is drawn above the plot and the other below it.
+    for title in [&chart.x_axis.title, &chart.y_axis.title]
+        .into_iter()
+        .flatten()
+    {
         width = width.max(str_display_width(title));
     }
     width.max(legend_width(&legend_items(chart, &UNICODE)))
+}
+
+/// Left edge of an axis title centred over `[plot_left, plot_left + plot_width)`.
+fn centered_start(plot_left: usize, plot_width: usize, title: &str) -> usize {
+    plot_left + plot_width.saturating_sub(str_display_width(title)) / 2
 }
 
 fn draw_legend(

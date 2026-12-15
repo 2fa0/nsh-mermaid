@@ -173,6 +173,11 @@ pub fn parse(source: &str) -> XYParseOutcome {
         let lower = line.to_ascii_lowercase();
 
         if let Some(horizontal) = parse_chart_header(line, &lower) {
+            // Two headers are two diagrams, not one multi-series chart that the second header
+            // silently reorients; let Merman judge the input instead of merging it.
+            if saw_header {
+                return XYParseOutcome::FallbackToMerman;
+            }
             saw_header = true;
             chart.horizontal = horizontal;
             continue;
@@ -334,24 +339,70 @@ fn parse_series_numbers(rest: &str) -> Option<Vec<f64>> {
 }
 
 /// Pads the data range by 10%, snapping to zero when the values are all clearly positive.
+///
+/// Constant data keeps a range of its own magnitude instead of the historical fixed `1.0`, and
+/// bars always include the zero baseline so a tiny non-zero bar still has a visible height.
 fn derive_y_range(chart: &XYChart) -> (f64, f64) {
     let mut min: f64 = f64::INFINITY;
     let mut max: f64 = f64::NEG_INFINITY;
+    let mut saw_value = false;
     for value in chart.series.iter().flat_map(|series| series.data.iter()) {
+        if !value.is_finite() {
+            continue;
+        }
+        saw_value = true;
         min = min.min(*value);
         max = max.max(*value);
     }
-    if !min.is_finite() || !max.is_finite() {
+    if !saw_value {
         return (0.0, 100.0);
     }
-    // Padding has to scale with the data: an epsilon test collapsed a 1e-16 spread to 1.0.
-    let span = if max == min { 1.0 } else { max - min };
-    let mut min = min - span * 0.1;
-    let max = max + span * 0.1;
-    if min > 0.0 && min < span * 0.5 {
-        min = 0.0;
+    let has_bars = chart
+        .series
+        .iter()
+        .any(|series| series.kind == SeriesKind::Bar);
+    if max == min {
+        let value = min;
+        if value == 0.0 {
+            return if has_bars { (0.0, 1.0) } else { (-0.5, 0.5) };
+        }
+        let pad = value.abs() * 0.1;
+        let mut lo = value - pad;
+        let mut hi = value + pad;
+        if !(lo.is_finite() && hi.is_finite()) {
+            // Near `f64::MAX` the padding itself overflows; zero-anchored bounds stay finite.
+            if value > 0.0 {
+                lo = 0.0;
+                hi = value;
+            } else {
+                lo = value;
+                hi = 0.0;
+            }
+        }
+        if has_bars {
+            lo = lo.min(0.0);
+            hi = hi.max(0.0);
+        }
+        if hi <= lo {
+            hi = lo + 1.0;
+        }
+        return (lo, hi);
     }
-    (min, max)
+    // Padding has to scale with the data: an epsilon test collapsed a 1e-16 spread to 1.0.
+    // Halving first keeps the subtraction finite when the values are near `f64::MAX`.
+    let half_span = max / 2.0 - min / 2.0;
+    let pad = half_span * 0.2;
+    let mut lo = min - pad;
+    let mut hi = max + pad;
+    if !(lo.is_finite() && hi.is_finite() && hi > lo) {
+        // Padding overflowed an extreme range: use the range itself, which is still finite.
+        lo = min;
+        hi = max;
+    }
+    if lo > 0.0 && lo < half_span {
+        lo = 0.0;
+    }
+    (lo, hi)
 }
 
 #[cfg(test)]

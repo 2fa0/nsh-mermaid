@@ -358,3 +358,141 @@ fn horizontal_tick_labels_remain_separate() {
         );
     }
 }
+
+/// §2: every input value was finite, but `max - min` overflowed to infinity, so the normalization
+/// divided infinity by infinity and the SVG carried `NaN` coordinates behind a successful render.
+#[test]
+fn extreme_finite_values_keep_every_coordinate_finite() {
+    let options = RenderOptions::with_theme(MermaidTheme::TokyoNight);
+    let out = svg(
+        "xychart-beta\n  x-axis [a, b, c]\n  bar [-1e308, 0, 1e308]",
+        &options,
+    );
+    assert!(!out.contains("NaN"), "{out}");
+    assert!(!out.contains("inf"), "{out}");
+    for chunk in out.split("<path d=\"M").skip(1) {
+        let start = chunk.split(' ').next().unwrap_or_default();
+        let (x, y) = start.split_once(',').expect("M takes x,y");
+        assert!(x.parse::<f32>().expect("numeric x").is_finite(), "{x}");
+        assert!(y.parse::<f32>().expect("numeric y").is_finite(), "{y}");
+    }
+
+    let ascii = render_mermaid_ascii(
+        "xychart-beta\n  x-axis [a, b, c]\n  bar [-1e308, 0, 1e308]",
+        &AsciiRenderOptions::default(),
+    )
+    .expect("the terminal renderer keeps the same axis finite");
+    assert!(!ascii.contains("NaN"), "{ascii}");
+}
+
+/// §3: constant data used a fixed `1.0` range, so `bar [0.00001, 0.00001]` was drawn against
+/// -0.1..0.1 and both bars had zero visible height.
+#[test]
+fn constant_small_values_keep_a_visible_bar_height() {
+    use nsh_mermaid::xychart::{XYParseOutcome, layout, parse};
+
+    for source in [
+        "xychart-beta\n  bar [0.00001, 0.00001]",
+        "xychart-beta\n  bar [-0.00001, -0.00001]",
+        "xychart-beta\n  line [0.5, 0.5]",
+    ] {
+        let XYParseOutcome::Parsed(chart) = parse(source) else {
+            panic!("{source} should parse natively");
+        };
+        let positioned = layout(&chart);
+        if chart.series[0].kind == nsh_mermaid::xychart::SeriesKind::Bar {
+            assert!(
+                positioned.bars.iter().all(|bar| bar.height > 1.0),
+                "{source}: {:?}",
+                positioned.bars
+            );
+        } else {
+            assert!(!positioned.lines.is_empty(), "{source}");
+        }
+    }
+}
+
+/// §4: the terminal renderer drew only one of the two axis titles: vertical dropped the value
+/// axis, horizontal dropped the category axis.
+#[test]
+fn terminal_charts_keep_both_axis_titles() {
+    for (source, expected) in [
+        (
+            "xychart-beta\n  x-axis \"Month\" [Jan, Feb]\n  y-axis \"Revenue\" 0 --> 100\n  bar [20, 50]",
+            ["Month", "Revenue"],
+        ),
+        (
+            "xychart-beta horizontal\n  x-axis \"Month\" [Jan, Feb]\n  y-axis \"Revenue\" 0 --> 100\n  bar [20, 50]",
+            ["Month", "Revenue"],
+        ),
+    ] {
+        let out =
+            render_mermaid_ascii(source, &AsciiRenderOptions::default()).expect("terminal chart");
+        for title in expected {
+            assert!(out.contains(title), "{title} is missing from:\n{out}");
+        }
+    }
+}
+
+/// §8: a bar whose value equals the baseline was drawn as one solid cell, which made zero look
+/// identical to a small positive value.
+#[test]
+fn a_zero_bar_draws_no_cell() {
+    let out = render_mermaid_ascii(
+        "xychart-beta\n  x-axis [A]\n  y-axis 0 --> 100\n  bar [0]",
+        &AsciiRenderOptions::default(),
+    )
+    .expect("terminal chart");
+    assert!(!out.contains('█') && !out.contains('#'), "{out}");
+}
+
+/// §9: a second chart header used to be swallowed, merging two independent charts into one and
+/// letting the second header reorient it.
+#[test]
+fn a_second_chart_header_falls_back_instead_of_merging() {
+    use nsh_mermaid::xychart::{XYParseOutcome, parse};
+
+    assert_eq!(
+        parse("xychart-beta\n  bar [1, 2, 3]\nxychart-beta\n  bar [4, 5, 6]"),
+        XYParseOutcome::FallbackToMerman
+    );
+    // One header is still the normal path.
+    assert!(matches!(
+        parse("xychart-beta\n  bar [1, 2, 3]"),
+        XYParseOutcome::Parsed(_)
+    ));
+}
+
+#[test]
+fn extreme_axes_preserve_endpoints_and_clip_outliers() {
+    use nsh_mermaid::xychart::{XYParseOutcome, layout, parse};
+    for orientation in ["", " horizontal"] {
+        for data in [
+            "y-axis 0 --> 1e-10\nbar [1e308]",
+            "bar [5e-324,5e-324]",
+            "bar [-5e-324,-5e-324]",
+        ] {
+            let source = format!("xychart-beta{orientation}\n{data}");
+            let XYParseOutcome::Parsed(chart) = parse(&source) else {
+                panic!("{source}")
+            };
+            let positioned = layout(&chart);
+            for bar in &positioned.bars {
+                let length = if chart.horizontal {
+                    bar.width
+                } else {
+                    bar.height
+                };
+                assert!(length >= 300.0, "{source}: {bar:?}");
+            }
+        }
+    }
+    let source = "xychart-beta\nx-axis -1e308 --> 1e308\nbar [1,2,3]";
+    let XYParseOutcome::Parsed(chart) = parse(source) else {
+        panic!("{source}")
+    };
+    assert_eq!(chart.category_labels(3), ["-1e308", "0", "1e308"]);
+    assert_eq!(chart.category_labels(1), ["-1e308"]);
+    let output = svg(source, &RenderOptions::default());
+    assert!(output.contains(">-1e308<") && output.contains(">1e308<"));
+}
