@@ -4,8 +4,17 @@
 //! pass validation and then be read as something else (the `--worker=true` bug of 0.3.0).
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use nsh_mermaid::MermaidTheme;
+
+/// How long one render may take before the CLI gives up.
+///
+/// The library default is two seconds, which is right for a view that redraws on every
+/// keystroke. A batch command has nothing to keep responsive, and a large diagram on a busy
+/// machine can exceed two seconds of layout without being wrong, so the CLI waits longer and
+/// still refuses to hang forever.
+pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The help text for this build.
 ///

@@ -97,6 +97,7 @@ fn options(args: &RenderArgs) -> Result<RenderOptions, String> {
         _ => RenderOptions::with_theme(args.theme),
     };
     Ok(options
+        .timeout(Some(super::args::RENDER_TIMEOUT))
         .transparent(args.transparent)
         .interactive(args.interactive)
         .color_mode(if args.css_vars {

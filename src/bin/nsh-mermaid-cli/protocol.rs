@@ -182,6 +182,7 @@ pub fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
         None => MermaidTheme::Default,
     };
     let mut options = RenderOptions::with_theme(theme)
+        .timeout(Some(super::args::RENDER_TIMEOUT))
         .transparent(req.transparent.unwrap_or(false))
         .interactive(req.interactive.unwrap_or(false))
         .color_mode(if req.css_vars.unwrap_or(false) {
