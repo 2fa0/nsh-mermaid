@@ -198,7 +198,9 @@ fn terminal_text(args: &RenderArgs, source: &str) -> Result<String, String> {
     let mut text = render_mermaid_ascii(source, &options).map_err(|err| match err {
         // A refused canvas is not an unsupported diagram; the hint would send the reader the
         // wrong way.
-        RenderError::TooLarge(_) => err.to_string(),
+        RenderError::SourceTooLarge { .. }
+        | RenderError::OutputTooLarge { .. }
+        | RenderError::TooLarge(_) => err.to_string(),
         _ => format!(
             "{err}\nthe terminal renderer cannot draw this diagram type; use `--format svg`{} instead",
             if cfg!(feature = "png") { " or `--format png`" } else { "" }

@@ -7,7 +7,9 @@ use nsh_core::{JsonValue, element::Callback};
 
 use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 use crate::diagnostic::Diagnostic;
-use crate::engine::{self, OperationControl, RenderedDiagram, cached_mermaid};
+#[cfg(any(test, target_arch = "wasm32"))]
+use crate::engine::OperationControl;
+use crate::engine::{self, RenderedDiagram, cached_mermaid};
 use crate::error::RenderError;
 use crate::layout::{DisplayBounds, display_size};
 use crate::options::{RenderOptionOverrides, RenderOptions};
@@ -155,7 +157,7 @@ impl JsValue for MermaidRenderReport {
 
 impl JsValue for MermaidErrorReport {
     fn ts_type(_types: &mut TsTypes) -> String {
-        "(event: { message: string; parserMessage?: string; code?: string; help?: string; line?: number; column?: number }) => void"
+        "(event: { kind: \"empty\" | \"no_diagram\" | \"source_too_large\" | \"output_too_large\" | \"too_large\" | \"timeout\" | \"cancelled\" | \"parse\" | \"engine\"; message: string; parserMessage?: string; code?: string; help?: string; line?: number; column?: number }) => void"
             .into()
     }
 
@@ -215,6 +217,7 @@ impl Reporter {
 /// and cancelled or timed-out renders have nothing to diagnose either. What is left runs under
 /// the control of the render that failed, so superseding that render stops the diagnostic with
 /// it instead of spending another parse and another deadline budget.
+#[cfg(any(test, target_arch = "wasm32"))]
 fn diagnose_for_error(
     source: &str,
     error: &RenderError,
@@ -222,10 +225,29 @@ fn diagnose_for_error(
     control: &OperationControl,
 ) -> Option<Diagnostic> {
     match error {
-        RenderError::Engine(msg) if !streaming && !msg.starts_with("render cancelled") => {
+        RenderError::Engine(_) if !streaming => {
             crate::diagnostic::diagnose_with_control(source, control)
         }
         _ => None,
+    }
+}
+
+fn error_kind(error: &RenderError, diagnostic: Option<&Diagnostic>) -> &'static str {
+    match error {
+        RenderError::EmptySource => "empty",
+        RenderError::NoDiagramDetected => "no_diagram",
+        RenderError::SourceTooLarge { .. } => "source_too_large",
+        RenderError::OutputTooLarge { .. } => "output_too_large",
+        RenderError::TooLarge(_) => "too_large",
+        RenderError::Timeout => "timeout",
+        RenderError::Cancelled => "cancelled",
+        RenderError::Engine(_) => {
+            if diagnostic.is_some() {
+                "parse"
+            } else {
+                "engine"
+            }
+        }
     }
 }
 
@@ -241,6 +263,10 @@ fn render_event(diagram: &RenderedDiagram) -> JsonValue {
 /// re-parses the source a second time.
 fn error_event_with_diagnostic(error: &RenderError, diagnostic: Option<&Diagnostic>) -> JsonValue {
     let mut event = serde_json::Map::new();
+    event.insert(
+        "kind".to_owned(),
+        JsonValue::String(error_kind(error, diagnostic).to_owned()),
+    );
     event.insert("message".to_owned(), JsonValue::String(error.to_string()));
     if let Some(diagnostic) = diagnostic {
         event.insert(
@@ -292,15 +318,14 @@ struct RenderJob {
     target: RenderTarget,
 }
 
-/// The render a view is waiting for, kept so the next request or an unmount stops it.
+/// The render a view is waiting for, kept so the next request or an unmount cancels its
+/// subscription (and cancels the underlying `OperationControl` once no subscriber remains).
 struct PendingRender {
-    control: OperationControl,
     task: Option<Spawned<()>>,
 }
 
 impl Drop for PendingRender {
     fn drop(&mut self) {
-        self.control.cancel();
         if let Some(task) = self.task.take() {
             task.cancel();
         }
@@ -326,7 +351,7 @@ fn view_options(props: &MermaidViewProps) -> RenderOptions {
     } else {
         requested
     };
-    RenderOptions::with_theme(theme)
+    let opts = RenderOptions::with_theme(theme)
         .transparent(props.transparent.get())
         .with_overrides(RenderOptionOverrides {
             bg: props.bg.get(),
@@ -344,7 +369,12 @@ fn view_options(props: &MermaidViewProps) -> RenderOptions {
             stroke_width: props.stroke_width.get(),
             border_radius: props.border_radius.get(),
             font_size: props.font_size.get(),
-        })
+        });
+    if props.bypass_limits.get() {
+        opts.limits(crate::options::RenderLimits::unlimited())
+    } else {
+        opts
+    }
 }
 
 /// Records a finished render, unless a newer request has taken over.
@@ -398,57 +428,26 @@ fn report(
     }
 }
 
-/// Starts the render for `job` and returns what is needed to stop it.
-///
-/// On a platform with threads the work moves to the runtime's blocking pool, one gate slot at a
-/// time, and the result is committed back on the engine thread. Without threads (the web) the
-/// render runs inline: there is nothing to block, and the deadline in the control still applies.
+/// Starts the render for `job` on the dedicated [`render_task::scheduler()`] without occupying
+/// `nsh_core::blocking` while queued.
 #[cfg(not(target_arch = "wasm32"))]
-fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
+fn start_render(job: RenderJob) -> Spawned<()> {
     let RenderJob {
         seq,
         commit,
         options,
         target,
     } = job;
-    let control = engine::control(&options);
-    let worker = control.clone();
-    let worker_options = options.clone();
-    let code = commit.code.clone();
-    let streaming = commit.streaming;
-    let task = spawn(async move {
-        let joined = blocking(move || {
-            let Some(_slot) = render_task::gate().acquire(|| worker.is_cancelled()) else {
-                return (
-                    Err(engine::RenderError::Engine(
-                        "render cancelled: abandoned while waiting for a render slot".to_owned(),
-                    )),
-                    None,
-                );
-            };
-            let result = engine::render_mermaid_shared_controlled(&code, &worker_options, &worker);
-            let diagnostic = result
-                .as_ref()
-                .err()
-                .and_then(|err| diagnose_for_error(&code, err, streaming, &worker));
-            (result, diagnostic)
-        })
-        .await;
-        let (result, diagnostic) = joined.unwrap_or_else(|_| {
-            (
-                Err(engine::RenderError::Engine(
-                    "the render thread stopped without an answer".to_owned(),
-                )),
-                None,
-            )
-        });
-        deliver(seq, &commit, result, diagnostic, target);
-    });
-    (task, control)
+    let subscription =
+        render_task::scheduler().schedule(commit.code.clone(), options, commit.streaming);
+    spawn(async move {
+        let outcome = subscription.await;
+        deliver(seq, &commit, outcome.result, outcome.diagnostic, target);
+    })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
+fn start_render(job: RenderJob) -> Spawned<()> {
     let RenderJob {
         seq,
         commit,
@@ -462,7 +461,7 @@ fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
         .err()
         .and_then(|err| diagnose_for_error(&commit.code, err, commit.streaming, &control));
     deliver(seq, &commit, result, diagnostic, target);
-    (spawn(async {}), control)
+    spawn(async {})
 }
 
 /// Props for [`MermaidView`], shared across Rust and TSX callers.
@@ -575,6 +574,9 @@ pub struct MermaidViewProps {
     ///
     /// TSX: `onError?: (event: MermaidErrorEvent) => void`.
     pub on_error: Prop<Option<MermaidErrorReport>>,
+    /// Bypass default source/SVG/timeout limits for large diagrams requested explicitly by the user.
+    #[prop(default = false)]
+    pub bypass_limits: Prop<bool>,
 }
 
 /// Native Mermaid diagram view rendered headlessly via Merman + NSH's built-in `resvg` `<Image>`.
@@ -591,6 +593,9 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         props.stream_id.get(),
         props.streaming.get(),
     ));
+    // Monotonic commit counter so retrying with an identical `Commit` (e.g. bumping
+    // `stream_version` after a timeout) still re-triggers the render effect.
+    let commit_seq = signal(0u64);
     let history = stored(TextHistory::default());
     let coalescer = stored(Coalescer::new(DebouncePolicy::default()));
     let pending_timer = stored(None::<Spawned<()>>);
@@ -608,6 +613,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
     let commit_now = move |commit: Commit, version| {
         history.with(|h| remember_commit(&mut h.committed, &commit, version));
         committed.set(commit);
+        commit_seq.update(|seq| *seq = seq.wrapping_add(1));
         let elapsed_ms = first_commit
             .with(|first| first.get_or_insert_with(Instant::now).elapsed().as_millis() as u64);
         commit_stats.with(|stats| *stats = (stats.0 + 1, elapsed_ms));
@@ -651,10 +657,11 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
 
     // Rendering is the expensive part of a Mermaid view: parsing, layout and SVG generation all
     // happen here. The cache answers most updates synchronously (that is what streaming and
-    // scrolling mostly do); a miss goes to the blocking pool under a cancellable control, and
+    // scrolling mostly do); a miss goes to the shared scheduler, and
     // the reactive thread stays free while it runs.
     let option_props = props.clone();
     effect(move || {
+        let _ = commit_seq.get();
         let commit = committed.get();
         let options = view_options(&option_props);
 
@@ -662,8 +669,8 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         // a racing background render from an earlier request is always dropped.
         let seq = request.with(Seq::claim);
 
-        // A newer request supersedes the one in flight: dropping `PendingRender` cancels both
-        // the cooperative `OperationControl` and the spawned task.
+        // A newer request supersedes the one in flight: dropping `PendingRender` cancels the task
+        // and releases its subscription to the shared render.
         pending_render.with(|slot| {
             slot.take();
         });
@@ -686,12 +693,9 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                     options,
                     target,
                 };
-                let (task, control) = start_render(job);
+                let task = start_render(job);
                 pending_render.with(|slot| {
-                    *slot = Some(PendingRender {
-                        control,
-                        task: Some(task),
-                    });
+                    *slot = Some(PendingRender { task: Some(task) });
                 });
             }
             // A hit, or an admission failure the caller can see at once: shown on this frame by
@@ -831,6 +835,170 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         }))
 }
 
+fn parse_bridge_options(raw_json: &str) -> (RenderOptions, f32) {
+    let parsed = if raw_json.trim().is_empty() {
+        None
+    } else {
+        serde_json::from_str::<JsonValue>(raw_json).ok()
+    };
+    let Some(obj) = parsed.as_ref().and_then(JsonValue::as_object) else {
+        return (RenderOptions::default(), 2.0);
+    };
+    let scale = obj
+        .get("scale")
+        .and_then(JsonValue::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(2.0);
+
+    let theme_name = obj
+        .get("theme")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("auto");
+    let requested = MermaidTheme::from_str_lossy(theme_name);
+    let theme = if requested == MermaidTheme::Auto {
+        let is_dark = obj
+            .get("isDark")
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(false);
+        let light = obj
+            .get("lightTheme")
+            .and_then(JsonValue::as_str)
+            .and_then(MermaidTheme::from_name)
+            .filter(|t| *t != MermaidTheme::Auto)
+            .unwrap_or(MermaidTheme::TokyoNightLight);
+        let dark_t = obj
+            .get("darkTheme")
+            .and_then(JsonValue::as_str)
+            .and_then(MermaidTheme::from_name)
+            .filter(|t| *t != MermaidTheme::Auto)
+            .unwrap_or(MermaidTheme::TokyoNight);
+        requested.resolve_with(is_dark, light, dark_t)
+    } else {
+        requested
+    };
+
+    let str_opt = |key: &str| obj.get(key).and_then(JsonValue::as_str).map(str::to_owned);
+    let f32_opt = |key: &str| obj.get(key).and_then(JsonValue::as_f64).map(|v| v as f32);
+    let colors = obj.get("colors").and_then(JsonValue::as_object);
+    let color_str = |key: &str| {
+        colors
+            .and_then(|c| c.get(key))
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned)
+            .or_else(|| str_opt(key))
+    };
+
+    let opts = RenderOptions::with_theme(theme)
+        .transparent(
+            obj.get("transparent")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(true),
+        )
+        .with_overrides(RenderOptionOverrides {
+            bg: color_str("bg"),
+            fg: color_str("fg"),
+            line: color_str("line"),
+            accent: color_str("accent"),
+            muted: color_str("muted"),
+            surface: color_str("surface"),
+            border: color_str("border"),
+            font: str_opt("font"),
+            padding: f32_opt("padding"),
+            node_spacing: f32_opt("nodeSpacing"),
+            layer_spacing: f32_opt("layerSpacing"),
+            custom_css: str_opt("customCss"),
+            stroke_width: f32_opt("strokeWidth"),
+            border_radius: f32_opt("borderRadius"),
+            font_size: f32_opt("fontSize"),
+        });
+    let opts = if obj
+        .get("bypassLimits")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false)
+    {
+        opts.limits(crate::options::RenderLimits::unlimited())
+    } else {
+        opts
+    };
+    (opts, scale)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn run_bridge_work(
+    work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    failed_msg: &'static str,
+) -> Result<String, String> {
+    blocking(work)
+        .await
+        .unwrap_or_else(|_| Err(failed_msg.to_owned()))
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn run_bridge_work(
+    work: impl FnOnce() -> Result<String, String> + Send + 'static,
+    _failed_msg: &'static str,
+) -> Result<String, String> {
+    work()
+}
+
+/// Native bridge exposed to TSX for on-demand SVG and PNG export without serializing markup
+/// across the JS bridge on every render.
+#[module]
+pub struct MermaidBridge;
+
+#[module]
+impl MermaidBridge {
+    /// Reports optional native capabilities compiled into this build as a JSON string.
+    pub fn capabilities() -> String {
+        if cfg!(feature = "png") {
+            "{\"png\":true}".to_owned()
+        } else {
+            "{\"png\":false}".to_owned()
+        }
+    }
+
+    /// Returns the rendered SVG markup for `code` (hitting the shared LRU cache when available).
+    pub async fn get_svg(code: String, options_json: String) -> Result<String, String> {
+        run_bridge_work(
+            move || {
+                let (opts, _) = parse_bridge_options(&options_json);
+                engine::render_mermaid_shared(&code, &opts)
+                    .map(|diagram| diagram.svg.clone())
+                    .map_err(|err| err.to_string())
+            },
+            "SVG export task failed",
+        )
+        .await
+    }
+
+    /// Rasterizes `code` to a Base64-encoded PNG data URI (`data:image/png;base64,...`).
+    pub async fn export_png_base64(code: String, options_json: String) -> Result<String, String> {
+        #[cfg(feature = "png")]
+        {
+            run_bridge_work(
+                move || {
+                    let (opts, scale) = parse_bridge_options(&options_json);
+                    let diagram = engine::render_mermaid_shared(&code, &opts)
+                        .map_err(|err| err.to_string())?;
+                    let png_bytes = diagram.to_png(scale).map_err(|err| err.to_string())?;
+                    Ok(format!(
+                        "data:image/png;base64,{}",
+                        crate::svg::base64::encode_base64(&png_bytes)
+                    ))
+                },
+                "PNG export task failed",
+            )
+            .await
+        }
+        #[cfg(not(feature = "png"))]
+        {
+            let _ = (code, options_json);
+            Err("PNG export is not enabled in this build (missing `png` feature)".to_owned())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -857,6 +1025,7 @@ mod tests {
 
         let error = RenderError::Engine("unclosed bracket".into());
         let event = error_event("flowchart LR\n  A[unclosed", &error);
+        assert_eq!(event["kind"], serde_json::json!("parse"));
         assert_eq!(
             event["message"],
             serde_json::json!("Merman render error: unclosed bracket")
@@ -875,6 +1044,7 @@ mod tests {
         // A failure the parser has no position for still reports its message, without inventing
         // the fields it does not know.
         let event = error_event("", &RenderError::EmptySource);
+        assert_eq!(event["kind"], serde_json::json!("empty"));
         assert_eq!(
             event["message"],
             serde_json::json!("Mermaid source is empty")
@@ -882,32 +1052,31 @@ mod tests {
         assert!(event.get("line").is_none());
         assert!(event.get("code").is_none());
 
-        // Oversized and cancelled renders must not re-parse the source to build a diagnostic.
+        // Oversized, timed-out and cancelled renders must not re-parse the source.
         let broken = "flowchart LR\n  A[unclosed";
-        let too_large = error_event(broken, &RenderError::TooLarge("over limit".into()));
+        let too_large = error_event(
+            broken,
+            &RenderError::SourceTooLarge {
+                bytes: 200,
+                limit: 128,
+            },
+        );
+        assert_eq!(too_large["kind"], serde_json::json!("source_too_large"));
         assert!(too_large.get("line").is_none());
         assert!(too_large.get("code").is_none());
         assert!(too_large.get("parserMessage").is_none());
 
-        let cancelled = error_event(
-            broken,
-            &RenderError::Engine("render cancelled: deadline_exceeded".into()),
-        );
+        let timed_out = error_event(broken, &RenderError::Timeout);
+        assert_eq!(timed_out["kind"], serde_json::json!("timeout"));
+        assert!(timed_out.get("line").is_none());
+        assert!(timed_out.get("code").is_none());
+        assert!(timed_out.get("parserMessage").is_none());
+
+        let cancelled = error_event(broken, &RenderError::Cancelled);
+        assert_eq!(cancelled["kind"], serde_json::json!("cancelled"));
         assert!(cancelled.get("line").is_none());
         assert!(cancelled.get("code").is_none());
         assert!(cancelled.get("parserMessage").is_none());
-    }
-
-    #[test]
-    fn dropping_a_pending_render_cancels_its_control() {
-        let control = OperationControl::new();
-        let pending = PendingRender {
-            control: control.clone(),
-            task: None,
-        };
-        assert!(!control.is_cancelled());
-        drop(pending);
-        assert!(control.is_cancelled());
     }
 
     /// A source that does not parse is diagnosed only when the view will show the error. While

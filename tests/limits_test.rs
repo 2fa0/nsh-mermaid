@@ -21,10 +21,12 @@ fn cache_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn too_large(err: &RenderError) -> &str {
+fn too_large_message(err: &RenderError) -> String {
     match err {
-        RenderError::TooLarge(message) => message,
-        other => panic!("expected TooLarge, got {other:?}"),
+        RenderError::SourceTooLarge { .. }
+        | RenderError::OutputTooLarge { .. }
+        | RenderError::TooLarge(_) => err.to_string(),
+        other => panic!("expected a size-limit error, got {other:?}"),
     }
 }
 
@@ -42,8 +44,10 @@ fn the_source_ceiling_refuses_the_input_before_anything_parses() {
     clear_render_cache();
     let options = RenderOptions::default().max_source_bytes(Some(32));
     let err = render_mermaid(FLOWCHART, &options).expect_err("over the source ceiling");
-    assert!(too_large(&err).contains("source"));
-    assert!(too_large(&err).contains("over the 32-byte limit"));
+    assert!(matches!(err, RenderError::SourceTooLarge { limit: 32, .. }));
+    let msg = too_large_message(&err);
+    assert!(msg.contains("source"));
+    assert!(msg.contains("over the 32-byte limit"));
     assert_eq!(
         render_cache_len(),
         0,
@@ -66,12 +70,14 @@ fn the_svg_ceiling_refuses_the_output_before_it_is_base64_encoded() {
     clear_render_cache();
     let options = RenderOptions::default().max_svg_bytes(Some(64));
     let err = render_mermaid(FLOWCHART, &options).expect_err("over the SVG ceiling");
-    assert!(too_large(&err).contains("rendered SVG"));
+    assert!(matches!(err, RenderError::OutputTooLarge { limit: 64, .. }));
+    assert!(too_large_message(&err).contains("rendered SVG"));
     assert_eq!(render_cache_len(), 0);
 
     // The same ceiling applies on the uncached path.
     let err = render_mermaid_uncached(FLOWCHART, &options).expect_err("over the SVG ceiling");
-    assert!(too_large(&err).contains("rendered SVG"));
+    assert!(matches!(err, RenderError::OutputTooLarge { limit: 64, .. }));
+    assert!(too_large_message(&err).contains("rendered SVG"));
     clear_render_cache();
 }
 
@@ -84,7 +90,8 @@ fn a_cache_hit_obeys_the_callers_output_ceiling() {
 
     let strict = RenderOptions::default().max_svg_bytes(Some(rendered.svg.len() - 1));
     let err = render_mermaid(FLOWCHART, &strict).expect_err("the cached SVG is too large");
-    assert!(too_large(&err).contains("rendered SVG"));
+    assert!(matches!(err, RenderError::OutputTooLarge { .. }));
+    assert!(too_large_message(&err).contains("rendered SVG"));
 
     // Exactly at the ceiling passes: the limit is a maximum, not a strict inequality.
     let exact = RenderOptions::default().max_svg_bytes(Some(rendered.svg.len()));
@@ -114,20 +121,15 @@ fn limits_do_not_split_the_cache() {
 }
 
 #[test]
-fn a_cancelled_operation_stops_with_a_stable_message() {
+fn a_cancelled_operation_stops_with_a_stable_variant() {
     // Two renders started, one abandoned: the abandoned one must stop instead of finishing and
-    // its error must be recognizable without matching Merman's prose.
+    // its error must be recognizable without matching prose.
     let source = "flowchart LR\n  A --> B\n  B --> C";
     let control = merman_control();
     control.cancel();
     let err = render_mermaid_uncached_controlled(source, &RenderOptions::default(), &control)
         .expect_err("a cancelled operation does not render");
-    match err {
-        RenderError::Engine(message) => {
-            assert!(message.starts_with("render cancelled"), "got {message}");
-        }
-        other => panic!("expected Engine, got {other:?}"),
-    }
+    assert_eq!(err, RenderError::Cancelled);
 }
 
 #[test]
@@ -135,13 +137,8 @@ fn a_zero_deadline_times_the_render_out() {
     let _guard = cache_lock();
     clear_render_cache();
     let options = RenderOptions::default().timeout(Some(Duration::ZERO));
-    match render_mermaid_uncached(FLOWCHART, &options) {
-        Err(RenderError::Engine(message)) => {
-            assert!(message.starts_with("render cancelled"), "got {message}");
-            assert!(message.contains("deadline_exceeded"), "got {message}");
-        }
-        other => panic!("expected a deadline error, got {other:?}"),
-    }
+    let err = render_mermaid_uncached(FLOWCHART, &options).expect_err("zero deadline times out");
+    assert_eq!(err, RenderError::Timeout);
     clear_render_cache();
 }
 

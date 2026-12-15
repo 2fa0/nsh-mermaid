@@ -403,10 +403,10 @@ pub(crate) fn control(options: &RenderOptions) -> OperationControl {
 /// Refuses a source larger than the caller's ceiling before anything parses it.
 fn check_source_size(source: &str, limits: &RenderLimits) -> Result<(), RenderError> {
     match limits.max_source_bytes {
-        Some(max) if source.len() > max => Err(RenderError::TooLarge(format!(
-            "source is {} bytes, over the {max}-byte limit",
-            source.len()
-        ))),
+        Some(limit) if source.len() > limit => Err(RenderError::SourceTooLarge {
+            bytes: source.len(),
+            limit,
+        }),
         _ => Ok(()),
     }
 }
@@ -414,10 +414,10 @@ fn check_source_size(source: &str, limits: &RenderLimits) -> Result<(), RenderEr
 /// Refuses an SVG larger than the caller's ceiling before it is base64-encoded.
 fn check_svg_size(svg: &str, limits: &RenderLimits) -> Result<(), RenderError> {
     match limits.max_svg_bytes {
-        Some(max) if svg.len() > max => Err(RenderError::TooLarge(format!(
-            "rendered SVG is {} bytes, over the {max}-byte limit",
-            svg.len()
-        ))),
+        Some(limit) if svg.len() > limit => Err(RenderError::OutputTooLarge {
+            bytes: svg.len(),
+            limit,
+        }),
         _ => Ok(()),
     }
 }
@@ -430,23 +430,20 @@ fn control_cancelled(control: &OperationControl) -> Result<(), RenderError> {
     }
 }
 
-/// Merman's errors keep their message; a cooperative stop says so in a fixed prefix so callers
-/// can tell a cancelled or timed-out render from a broken diagram without matching prose.
+/// Merman's errors keep their message; a cooperative stop maps directly to `Timeout` or
+/// `Cancelled` so callers can branch on the enum without matching prose.
 fn engine_error(err: merman::RenderError) -> RenderError {
     match err {
-        merman::RenderError::Cancelled(cancelled) => {
-            RenderError::Engine(cancelled_running(cancelled))
-        }
+        merman::RenderError::Cancelled(cancelled) => cancelled_error(cancelled),
         err => RenderError::Engine(err.to_string()),
     }
 }
 
 fn cancelled_error(cancelled: merman::OperationCancelled) -> RenderError {
-    RenderError::Engine(cancelled_running(cancelled))
-}
-
-fn cancelled_running(cancelled: merman::OperationCancelled) -> String {
-    format!("render cancelled: {cancelled}")
+    match cancelled.reason {
+        merman::CancelReason::DeadlineExceeded => RenderError::Timeout,
+        merman::CancelReason::Requested => RenderError::Cancelled,
+    }
 }
 
 fn renderer_with_defaults(

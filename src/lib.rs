@@ -104,7 +104,10 @@ pub use options::{
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError, PngOptions};
 pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
-pub use render_task::{MAX_CONCURRENT_RENDERS, RenderGate, RenderPermit, Seq};
+pub use render_task::{
+    MAX_CONCURRENT_RENDERS, MAX_QUEUED_RENDERS, RenderGate, RenderPermit, RenderScheduler,
+    RenderSubscription, ScheduledOutcome, Seq, scheduler,
+};
 pub use stream::{Commit, ViewContent, ViewState};
 pub use svg::SvgStyleOptions;
 pub use theme::{
@@ -113,7 +116,7 @@ pub use theme::{
 };
 
 #[cfg(feature = "nsh")]
-pub use component::{MermaidView, MermaidViewProps, mermaid_view};
+pub use component::{MermaidBridge, MermaidView, MermaidViewProps, mermaid_view};
 
 #[cfg(feature = "nsh")]
 use nsh_core::prelude::*;
@@ -122,4 +125,5 @@ use nsh_core::prelude::*;
 #[native_module("nsh-mermaid")]
 fn native(registry: &mut Registry) {
     registry.register::<MermaidView>();
+    registry.module::<MermaidBridge>();
 }

@@ -99,6 +99,28 @@ fn key_hash(key: &ComparableKey<'_>) -> u64 {
     hasher.finish()
 }
 
+/// Computes a fast hash for `(source, options, limits)` so the render scheduler can bucket
+/// identical in-flight requests without duplicating work.
+pub(crate) fn in_flight_hash(source: &str, options: &RenderOptions) -> u64 {
+    let key = comparable_key(source, options);
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    options.limits.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Exact equality check for two in-flight requests (guards against hash collisions and
+/// differing resource budgets).
+pub(crate) fn same_in_flight_request(
+    a_source: &str,
+    a_options: &RenderOptions,
+    b_source: &str,
+    b_options: &RenderOptions,
+) -> bool {
+    a_options.limits == b_options.limits
+        && comparable_key(a_source, a_options) == comparable_key(b_source, b_options)
+}
+
 struct CacheEntry {
     hash: u64,
     source: String,

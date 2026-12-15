@@ -144,10 +144,10 @@ fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>
     match err {
         RenderError::EmptySource => (named("empty_source"), None, None),
         RenderError::NoDiagramDetected => (named("no_diagram"), None, None),
-        RenderError::TooLarge(_) => (named("too_large"), None, None),
-        RenderError::Engine(msg) if msg.starts_with("render cancelled") => {
-            (named("render_cancelled"), None, None)
-        }
+        RenderError::SourceTooLarge { .. }
+        | RenderError::OutputTooLarge { .. }
+        | RenderError::TooLarge(_) => (named("too_large"), None, None),
+        RenderError::Timeout | RenderError::Cancelled => (named("render_cancelled"), None, None),
         RenderError::Engine(_) => match diagnose(code) {
             Some(diagnostic) => (
                 diagnostic.code.or_else(|| named("render_error")),
@@ -436,13 +436,12 @@ mod tests {
 
     #[test]
     fn strict_failure_reports_render_cancelled_without_reparsing() {
-        let (code, line, column) = strict_failure(
-            "flowchart LR\n  A[unclosed",
-            &RenderError::Engine("render cancelled: deadline_exceeded".to_string()),
-        );
-        assert_eq!(code.as_deref(), Some("render_cancelled"));
-        assert_eq!(line, None);
-        assert_eq!(column, None);
+        for err in [RenderError::Timeout, RenderError::Cancelled] {
+            let (code, line, column) = strict_failure("flowchart LR\n  A[unclosed", &err);
+            assert_eq!(code.as_deref(), Some("render_cancelled"));
+            assert_eq!(line, None);
+            assert_eq!(column, None);
+        }
     }
 
     /// §6: a worker line over the protocol cap is drained without being kept, and the request

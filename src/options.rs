@@ -33,15 +33,14 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// * `max_source_bytes` — measured on the trimmed source, checked before any parsing and
 ///   before the cache is consulted, and reported as
-///   [`RenderError::TooLarge`](crate::RenderError::TooLarge).
-/// * `max_svg_bytes` — measured on the generated SVG before the base64 URI is encoded, also
-///   reported as [`RenderError::TooLarge`](crate::RenderError::TooLarge). A cache hit is
-///   subject to the same ceiling as a fresh render.
+///   [`RenderError::SourceTooLarge`](crate::RenderError::SourceTooLarge).
+/// * `max_svg_bytes` — measured on the generated SVG before the base64 URI is encoded,
+///   reported as [`RenderError::OutputTooLarge`](crate::RenderError::OutputTooLarge). A cache
+///   hit is subject to the same ceiling as a fresh render.
 /// * `timeout` — a deadline on the whole Merman operation. Merman only observes it at its own
 ///   checkpoints (cooperative cancellation), so an operation can overrun by the work between
 ///   two of them. Tripping it is reported as
-///   [`RenderError::Engine`](crate::RenderError::Engine) with a message starting with
-///   "render cancelled".
+///   [`RenderError::Timeout`](crate::RenderError::Timeout).
 ///
 /// Limits are not part of the cache key: the same source under the same style renders the
 /// same bytes, whichever budget admitted it.
