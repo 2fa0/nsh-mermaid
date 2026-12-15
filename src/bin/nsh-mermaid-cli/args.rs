@@ -7,8 +7,41 @@ use std::path::PathBuf;
 
 use nsh_mermaid::MermaidTheme;
 
-pub const USAGE: &str = "\
-nsh-mermaid-cli — Mermaid to SVG, PNG or terminal text, without a browser
+/// The help text for this build.
+///
+/// PNG flags and examples only appear when the feature that can write PNG is compiled in: the
+/// help used to promise a format the binary then rejected. The input is plain Mermaid source,
+/// so the help says that instead of claiming `.md` support the CLI never had.
+pub fn usage() -> String {
+    let png = cfg!(feature = "png");
+    let kind = if png {
+        "SVG, PNG or terminal"
+    } else {
+        "SVG or terminal"
+    };
+    let formats = if png {
+        "svg | png | unicode | ascii"
+    } else {
+        "svg | unicode | ascii"
+    };
+    let png_options = if png {
+        "      --scale <n>          PNG scale factor, finite and positive (default: 1)\n"
+    } else {
+        ""
+    };
+    let png_font = if png {
+        "      --font-file <path>   PNG only: load an extra font file, repeatable\n"
+    } else {
+        ""
+    };
+    let png_example = if png {
+        "  nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2 --theme tokyo-night\n"
+    } else {
+        ""
+    };
+    let transparent = if png { " (SVG and PNG)" } else { "" };
+    format!(
+        "nsh-mermaid-cli — Mermaid to {kind} text, without a browser
 
 usage:
   nsh-mermaid-cli                       one JSON request on stdin
@@ -17,31 +50,30 @@ usage:
   nsh-mermaid-cli --version | -h
 
 render:
-  <input>                  a .mmd/.md file, or `-` for stdin
+  <input>                  a Mermaid source file (.mmd), or `-` for stdin
   -o, --output <path>      write to a file instead of stdout; never overwrites
-      --format <fmt>       svg | png | unicode | ascii (default: from the -o extension)
-      --scale <n>          PNG scale factor, finite and positive (default: 1)
-      --theme <name>       auto, default, dark, forest, neutral, base, or a curated preset
+      --format <fmt>       {formats} (default: from the -o extension)
+{png_options}      --theme <name>       auto, default, dark, forest, neutral, base, or a curated preset
                            such as tokyo-night, github-light, catppuccin-mocha
       --bg <hex>           canvas background color (implies Mono Mode unless --theme is given)
       --fg <hex>           primary text color (same rule as --bg)
       --shiki-theme <path> read a VS Code / Shiki theme JSON file for the palette
       --interactive        SVG only: hover tooltips on native XY charts
       --css-vars           SVG only: emit CSS variables for browser-side theme switching
-      --transparent        omit the opaque canvas backdrop (SVG and PNG)
+      --transparent        omit the opaque canvas backdrop{transparent}
       --color <mode>       terminal color: plain | auto | ansi16 | ansi256 | truecolor | html
-      --font-file <path>   PNG only: load an extra font file, repeatable
-  -h, --help               show this help
+{png_font}  -h, --help               show this help
 
 examples:
-  echo '{\"code\":\"flowchart LR\\nA-->B\"}' | nsh-mermaid-cli
+  echo '{{\"code\":\"flowchart LR\\nA-->B\"}}' | nsh-mermaid-cli
   nsh-mermaid-cli render diagram.mmd -o diagram.svg
   nsh-mermaid-cli render - --format svg < diagram.mmd > diagram.svg
   nsh-mermaid-cli render diagram.mmd --format unicode
-  nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2 --theme tokyo-night
-
+{png_example}
 exit codes: 0 success, 1 render or I/O failure, 2 usage error
-";
+"
+    )
+}
 
 /// Which stdin mode the arguments ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,7 +210,8 @@ impl Command {
             Some("render") => {
                 if has_worker_flag(args) {
                     return Err(format!(
-                        "`render` and `--worker` are different modes; pass one\n{USAGE}"
+                        "`render` and `--worker` are different modes; pass one\n{}",
+                        usage()
                     ));
                 }
                 parse_render(&args[1..]).map(Self::Render)
@@ -200,13 +233,14 @@ fn stdin_mode(args: &[String]) -> Result<StdinMode, String> {
     for arg in args {
         match arg.as_str() {
             "--worker" if !worker => worker = true,
-            "--worker" => return Err(format!("`--worker` was passed twice\n{USAGE}")),
+            "--worker" => return Err(format!("`--worker` was passed twice\n{}", usage())),
             other if other.starts_with("--worker=") => {
                 return Err(format!(
-                    "`{other}` is not a valid flag: worker mode is the bare `--worker`\n{USAGE}"
+                    "`{other}` is not a valid flag: worker mode is the bare `--worker`\n{}",
+                    usage()
                 ));
             }
-            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+            other => return Err(format!("unknown argument `{other}`\n{}", usage())),
         }
     }
     Ok(if worker {
@@ -235,11 +269,12 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
     let value = |index: usize, flag: &str| -> Result<&String, String> {
         let value = args
             .get(index)
-            .ok_or_else(|| format!("`{flag}` needs a value\n{USAGE}"))?;
+            .ok_or_else(|| format!("`{flag}` needs a value\n{}", usage()))?;
         if value.starts_with("--") {
             // `-o --version` used to take `--version` as a path and exit 0 without a file.
             return Err(format!(
-                "`{flag}` needs a value, not another option: `{value}`\n{USAGE}"
+                "`{flag}` needs a value, not another option: `{value}`\n{}",
+                usage()
             ));
         }
         Ok(value)
@@ -261,7 +296,11 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
                 index += 1;
                 let raw = value(index, arg)?;
                 let parsed = Format::from_name(raw).ok_or_else(|| {
-                    format!("unknown format `{raw}`: use svg, png, unicode or ascii\n{USAGE}")
+                    format!(
+                        "unknown format `{raw}`: use {}\n{}",
+                        format_list(false),
+                        usage()
+                    )
                 })?;
                 format = Some(parsed);
             }
@@ -281,8 +320,9 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
                 let raw = value(index, arg)?;
                 let parsed = MermaidTheme::from_name(raw).ok_or_else(|| {
                     format!(
-                        "unknown theme `{raw}`; try one of {} or `auto`\n{USAGE}",
-                        KNOWN_THEMES
+                        "unknown theme `{raw}`; try one of {} or `auto`\n{}",
+                        KNOWN_THEMES,
+                        usage()
                     )
                 })?;
                 theme = Some(parsed);
@@ -307,7 +347,8 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
                 let raw = value(index, arg)?;
                 let parsed = ColorChoice::from_name(raw).ok_or_else(|| {
                     format!(
-                        "unknown color mode `{raw}`: use plain, auto, ansi16, ansi256, truecolor or html\n{USAGE}"
+                        "unknown color mode `{raw}`: use plain, auto, ansi16, ansi256, truecolor or html\n{}",
+                        usage()
                     )
                 })?;
                 color = Some(parsed);
@@ -317,11 +358,11 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
                 font_files.push(PathBuf::from(value(index, arg)?));
             }
             other if other.starts_with('-') && other != "-" => {
-                return Err(format!("unknown option `{other}`\n{USAGE}"));
+                return Err(format!("unknown option `{other}`\n{}", usage()));
             }
             other => {
                 if input.is_some() {
-                    return Err(format!("unexpected second input `{other}`\n{USAGE}"));
+                    return Err(format!("unexpected second input `{other}`\n{}", usage()));
                 }
                 input = Some(if other == "-" {
                     Input::Stdin
@@ -333,7 +374,7 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
         index += 1;
     }
 
-    let input = input.ok_or_else(|| format!("`render` needs an input file or `-`\n{USAGE}"))?;
+    let input = input.ok_or_else(|| format!("`render` needs an input file or `-`\n{}", usage()))?;
 
     // The format comes from `--format`, otherwise from the output extension. Writing to stdout
     // has no extension, so it needs `--format`; an explicit format that contradicts the
@@ -355,20 +396,24 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
         (Some(Output::Path(path)), None) => Format::from_extension(&path.to_string_lossy())
             .ok_or_else(|| {
                 format!(
-                    "cannot tell the format from `{}`: pass `--format svg|png|unicode|ascii`",
-                    path.display()
+                    "cannot tell the format from `{}`: pass `--format {}`",
+                    path.display(),
+                    format_list(true)
                 )
             })?,
         (Some(Output::Stdout), Some(explicit)) => explicit,
         (Some(Output::Stdout), None) => {
             return Err(format!(
-                "writing to stdout needs `--format svg|png|unicode|ascii`\n{USAGE}"
+                "writing to stdout needs `--format {}`\n{}",
+                format_list(true),
+                usage()
             ));
         }
         (None, Some(explicit)) => explicit,
         (None, None) => {
             return Err(format!(
-                "`render` needs `-o <output>` or `--format`\n{USAGE}"
+                "`render` needs `-o <output>` or `--format`\n{}",
+                usage()
             ));
         }
     };
@@ -411,13 +456,15 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
         || shiki_theme.is_some();
     if css_vars && !uses_palette {
         return Err(format!(
-            "`--css-vars` needs a palette: pass `--theme <preset>`, `--bg`/`--fg` or `--shiki-theme`\n{USAGE}"
+            "`--css-vars` needs a palette: pass `--theme <preset>`, `--bg`/`--fg` or `--shiki-theme`\n{}",
+            usage()
         ));
     }
     // Two palettes would silently overwrite each other; the caller has to pick one.
     if shiki_theme.is_some() && theme.is_some() {
         return Err(format!(
-            "`--shiki-theme` and `--theme` are different palettes; pass one\n{USAGE}"
+            "`--shiki-theme` and `--theme` are different palettes; pass one\n{}",
+            usage()
         ));
     }
     if format == Format::Png && !cfg!(feature = "png") {
@@ -454,6 +501,16 @@ pub fn format_name(format: Format) -> &'static str {
         Format::Png => "png",
         Format::Unicode => "unicode",
         Format::Ascii => "ascii",
+    }
+}
+
+/// The formats this build accepts, for error messages. `pipe` selects the `|` spelling.
+pub fn format_list(pipe: bool) -> &'static str {
+    match (cfg!(feature = "png"), pipe) {
+        (true, false) => "svg, png, unicode or ascii",
+        (true, true) => "svg|png|unicode|ascii",
+        (false, false) => "svg, unicode or ascii",
+        (false, true) => "svg|unicode|ascii",
     }
 }
 

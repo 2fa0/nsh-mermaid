@@ -652,11 +652,11 @@ fn help_lists_the_modes_and_exits_zero() {
         let output = run(&args);
         assert!(output.status.success(), "{args:?} exits 0");
         let usage = String::from_utf8(output.stdout).expect("utf-8 help");
-        for needle in [
-            "render", "--worker", "--format", "unicode", "--theme", "--scale",
-        ] {
+        for needle in ["render", "--worker", "--format", "unicode", "--theme"] {
             assert!(usage.contains(needle), "{args:?} mentions `{needle}`");
         }
+        // PNG flags only exist in a build that can write PNG.
+        assert_eq!(usage.contains("--scale"), cfg!(feature = "png"), "{args:?}");
     }
 }
 
@@ -703,6 +703,16 @@ fn render_draws_terminal_output_and_explains_unsupported_types() {
     let error = stderr(&output);
     assert!(error.contains("cannot draw this diagram type"), "{error}");
     assert!(error.contains("--format svg"), "{error}");
+    assert_eq!(error.contains("--format png"), cfg!(feature = "png"));
+}
+
+#[test]
+fn unknown_extension_lists_only_available_formats() {
+    let output = run(&["render", "-", "-o", "out.unknown"]);
+    assert_eq!(output.status.code(), Some(2));
+    let error = stderr(&output);
+    assert!(error.contains("--format svg"), "{error}");
+    assert_eq!(error.contains("|png|"), cfg!(feature = "png"));
 }
 
 #[test]

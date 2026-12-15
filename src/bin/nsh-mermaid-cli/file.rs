@@ -4,8 +4,9 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 use nsh_mermaid::{
-    AsciiRenderOptions, ColorMode, DiagramColors, MermaidTheme, RenderError, RenderOptions,
-    SvgColorMode, from_shiki_theme_json, render_mermaid, render_mermaid_ascii,
+    AsciiRenderOptions, ColorMode, DEFAULT_MAX_SOURCE_BYTES, DiagramColors, MermaidTheme,
+    RenderError, RenderOptions, SvgColorMode, from_shiki_theme_json, render_mermaid,
+    render_mermaid_ascii,
 };
 
 use crate::args::{ColorChoice, Format, Input, Output, RenderArgs};
@@ -37,18 +38,39 @@ fn input_name(input: &Input) -> String {
     }
 }
 
+/// Read cap for a source file or stdin.
+///
+/// The renderer refuses sources over 128 KiB after trimming; reading four times that is still
+/// tiny, leaves room for surrounding whitespace, and stops a multi-gigabyte file from being
+/// buffered only to be rejected afterwards.
+const MAX_SOURCE_READ_BYTES: usize = DEFAULT_MAX_SOURCE_BYTES * 4;
+
 fn read_source(args: &RenderArgs) -> Result<String, String> {
     match &args.input {
-        Input::Stdin => {
-            let mut source = String::new();
-            std::io::stdin()
-                .read_to_string(&mut source)
-                .map_err(|err| format!("cannot read stdin: {err}"))?;
-            Ok(source)
+        Input::Stdin => read_limited(std::io::stdin().lock(), "stdin", "cannot read stdin"),
+        Input::Path(path) => {
+            let name = format!("`{}`", path.display());
+            let file =
+                std::fs::File::open(path).map_err(|err| format!("cannot read {name}: {err}"))?;
+            read_limited(file, &name, &format!("cannot read {name}"))
         }
-        Input::Path(path) => std::fs::read_to_string(path)
-            .map_err(|err| format!("cannot read `{}`: {err}", path.display())),
     }
+}
+
+/// Reads at most [`MAX_SOURCE_READ_BYTES`] and reports the two failure modes the old
+/// `read_to_string` call folded into one message.
+fn read_limited(reader: impl Read, name: &str, read_error: &str) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(MAX_SOURCE_READ_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("{read_error}: {err}"))?;
+    if bytes.len() > MAX_SOURCE_READ_BYTES {
+        return Err(format!(
+            "{name} is larger than the {MAX_SOURCE_READ_BYTES}-byte source read limit"
+        ));
+    }
+    String::from_utf8(bytes).map_err(|err| format!("{read_error}: {err}"))
 }
 
 fn options(args: &RenderArgs) -> Result<RenderOptions, String> {
@@ -177,7 +199,8 @@ fn terminal_text(args: &RenderArgs, source: &str) -> Result<String, String> {
         // wrong way.
         RenderError::TooLarge(_) => err.to_string(),
         _ => format!(
-            "{err}\nthe terminal renderer cannot draw this diagram type; use `--format svg` or `--format png` instead"
+            "{err}\nthe terminal renderer cannot draw this diagram type; use `--format svg`{} instead",
+            if cfg!(feature = "png") { " or `--format png`" } else { "" }
         ),
     })?;
     if !text.ends_with('\n') {

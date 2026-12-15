@@ -256,20 +256,91 @@ fn write_response(out: &mut impl Write, resp: &RenderResponseJson) -> io::Result
     out.flush()
 }
 
+/// Upper bound on one protocol request, in bytes.
+///
+/// Well above any real request (the renderer itself refuses sources over 128 KiB) and well
+/// below the point where one runaway line becomes a memory problem. The limit applies to the
+/// raw line, before JSON decoding, so it also bounds malformed input.
+const MAX_PROTOCOL_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+/// One line read under the protocol limit.
+enum BoundedLine {
+    Line(Vec<u8>),
+    /// The line outgrew [`MAX_PROTOCOL_LINE_BYTES`]; its bytes were read and dropped.
+    TooLong,
+    Eof,
+}
+
+/// Reads one newline-terminated line, stopping the buffered copy at `limit`.
+///
+/// `BufRead::read_until` grows its `Vec` to the size of the line, so a peer that sends a
+/// multi-gigabyte request used to force the worker to hold all of it before the renderer could
+/// report the source was too large. An over-long line is drained without being kept, so the
+/// worker stays in sync and the next request is still readable.
+fn read_bounded_line(reader: &mut impl BufRead, limit: usize) -> io::Result<BoundedLine> {
+    let mut line = Vec::new();
+    let mut over_limit = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(match (over_limit, line.is_empty()) {
+                (false, true) => BoundedLine::Eof,
+                (true, _) => BoundedLine::TooLong,
+                (false, false) => BoundedLine::Line(line),
+            });
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let chunk_len = newline.unwrap_or(available.len());
+        if !over_limit {
+            if line.len() + chunk_len > limit {
+                over_limit = true;
+                line = Vec::new();
+            } else {
+                line.extend_from_slice(&available[..chunk_len]);
+            }
+        }
+        let consumed = chunk_len + usize::from(newline.is_some());
+        reader.consume(consumed);
+        if newline.is_some() {
+            return Ok(if over_limit {
+                BoundedLine::TooLong
+            } else {
+                BoundedLine::Line(line)
+            });
+        }
+    }
+}
+
+fn request_too_large() -> RenderResponseJson {
+    RenderResponseJson::failure(
+        None,
+        format!("Request line exceeds the {MAX_PROTOCOL_LINE_BYTES}-byte protocol limit"),
+        Some("request_too_large".to_string()),
+        None,
+        None,
+    )
+}
+
 /// NDJSON over stdin/stdout: one response per request line, in order.
 pub fn run_worker() -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
+    let mut reader = stdin.lock();
 
-    for line in stdin.lock().split(b'\n') {
-        let line = line?;
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let resp = match serde_json::from_slice::<RenderRequestJson>(&line) {
-            Ok(req) => handle_request(req),
-            Err(err) => RenderResponseJson::invalid_json(&err),
+    loop {
+        let resp = match read_bounded_line(&mut reader, MAX_PROTOCOL_LINE_BYTES)? {
+            BoundedLine::Eof => break,
+            BoundedLine::TooLong => request_too_large(),
+            BoundedLine::Line(line) => {
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
+                }
+                match serde_json::from_slice::<RenderRequestJson>(&line) {
+                    Ok(req) => handle_request(req),
+                    Err(err) => RenderResponseJson::invalid_json(&err),
+                }
+            }
         };
         write_response(&mut out, &resp)?;
     }
@@ -281,13 +352,21 @@ pub fn run_worker() -> io::Result<()> {
 pub fn run_oneshot() -> io::Result<()> {
     // Bytes, not text: invalid UTF-8 has to come back as one JSON error line like broken JSON
     // does, instead of failing the read and printing nothing.
+    // Read one byte past the limit: that is enough to tell an over-long request without
+    // buffering the rest of it.
     let mut input = Vec::new();
-    io::stdin().read_to_end(&mut input)?;
+    io::stdin()
+        .take(MAX_PROTOCOL_LINE_BYTES as u64 + 1)
+        .read_to_end(&mut input)?;
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
-    let resp = match serde_json::from_slice::<RenderRequestJson>(&input) {
-        Ok(req) => handle_request(req),
-        Err(err) => RenderResponseJson::invalid_json(&err),
+    let resp = if input.len() > MAX_PROTOCOL_LINE_BYTES {
+        request_too_large()
+    } else {
+        match serde_json::from_slice::<RenderRequestJson>(&input) {
+            Ok(req) => handle_request(req),
+            Err(err) => RenderResponseJson::invalid_json(&err),
+        }
     };
     write_response(&mut out, &resp)
 }
@@ -363,5 +442,28 @@ mod tests {
         assert_eq!(code.as_deref(), Some("render_cancelled"));
         assert_eq!(line, None);
         assert_eq!(column, None);
+    }
+
+    /// §6: a worker line over the protocol cap is drained without being kept, and the request
+    /// after it is still read, so one malformed peer cannot desync the stream.
+    #[test]
+    fn an_over_long_line_is_drained_and_the_next_request_still_reads() {
+        let mut input = vec![b'x'; 64];
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"code\":\"flowchart LR\\nA-->B\"}\n");
+        let mut reader = std::io::Cursor::new(input);
+
+        assert!(matches!(
+            read_bounded_line(&mut reader, 16).expect("read"),
+            BoundedLine::TooLong
+        ));
+        match read_bounded_line(&mut reader, 1024).expect("read") {
+            BoundedLine::Line(line) => assert!(line.starts_with(b"{"), "{line:?}"),
+            _ => panic!("the next request must still be readable"),
+        }
+        assert!(matches!(
+            read_bounded_line(&mut reader, 1024).expect("read"),
+            BoundedLine::Eof
+        ));
     }
 }

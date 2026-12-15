@@ -20,7 +20,7 @@ fn main() {
     };
 
     match command {
-        Command::Help => print!("{}", args::USAGE),
+        Command::Help => print!("{}", args::usage()),
         Command::Version => println!("nsh-mermaid-cli {}", env!("CARGO_PKG_VERSION")),
         Command::Stdin(mode) => {
             let result = match mode {
@@ -50,20 +50,27 @@ mod tests {
     /// modes this build actually has and stay in sync with the parser's examples.
     #[test]
     fn the_help_lists_every_mode_and_format() {
-        let usage = super::args::USAGE;
+        let usage = super::args::usage();
         for needle in [
             "nsh-mermaid-cli render",
             "--worker",
             "--format",
             "svg",
-            "png",
             "unicode",
             "ascii",
             "--theme",
-            "--font-file",
             "--version",
         ] {
             assert!(usage.contains(needle), "help mentions `{needle}`");
+        }
+        if cfg!(feature = "png") {
+            for needle in ["png", "--scale", "--font-file"] {
+                assert!(usage.contains(needle), "help mentions `{needle}`");
+            }
+        } else {
+            for needle in ["png", "--scale", "--font-file"] {
+                assert!(!usage.contains(needle), "help hides `{needle}`");
+            }
         }
         assert!(Command::parse(&["--help".to_string()]).is_ok());
         assert_eq!(
