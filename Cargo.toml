@@ -18,6 +18,8 @@ nsh = ["dep:nsh-core"]
 fast = []
 # Enable the standalone JSON/NDJSON CLI renderer binary (zero NSH runtime dependency).
 cli = ["dep:serde"]
+# Enable PNG export through resvg (adds a rasterizer and font stack to the build).
+png = ["dep:resvg"]
 
 [[bin]]
 name = "nsh-mermaid-cli"
@@ -28,6 +30,10 @@ required-features = ["cli"]
 merman = { version = "0.12.4", features = ["ascii"] }
 nsh-core = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
+resvg = { version = "0.51", optional = true, default-features = false, features = ["text", "system-fonts"] }
 serde_json = "1"
 quick-xml = "0.42"
 svgtypes = "0.16"
+
+[dev-dependencies]
+png = "0.18"
