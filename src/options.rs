@@ -1,11 +1,88 @@
 //! Rendering options builder modeled after `beautiful-mermaid`'s `RenderOptions`,
 //! extended with typed [`SvgStyleOptions`] overrides for `resvg` polish.
 
+use std::time::Duration;
+
 use crate::svg::SvgStyleOptions;
 use crate::theme::{DiagramColors, MermaidTheme, ResolvedPalette};
 
 /// Default diagram canvas padding (in logical points) applied around `beautiful-mermaid` themes.
 pub const DEFAULT_PADDING: f32 = 16.0;
+
+/// Default cap on how much Mermaid source one render accepts (128 KiB).
+///
+/// Diagram source usually comes from a model, so it is treated as untrusted input: a fence
+/// larger than this is refused before any parsing starts.
+pub const DEFAULT_MAX_SOURCE_BYTES: usize = 128 * 1024;
+
+/// Default cap on the SVG markup one render may produce (4 MiB).
+///
+/// The check runs before the base64 `data:` URI is built, so an oversized diagram costs one
+/// string, not two.
+pub const DEFAULT_MAX_SVG_BYTES: usize = 4 * 1024 * 1024;
+
+/// Default wall-clock budget for one render, from parse to finished SVG (2 seconds).
+///
+/// Enforced by Merman at its own checkpoints; see [`RenderLimits`].
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Resource budget for a single render.
+///
+/// Every field is an optional ceiling; `None` turns that ceiling off. A render that trips one
+/// of them fails fast instead of finishing:
+///
+/// * `max_source_bytes` — measured on the trimmed source, checked before any parsing and
+///   before the cache is consulted, and reported as
+///   [`RenderError::TooLarge`](crate::RenderError::TooLarge).
+/// * `max_svg_bytes` — measured on the generated SVG before the base64 URI is encoded, also
+///   reported as [`RenderError::TooLarge`](crate::RenderError::TooLarge). A cache hit is
+///   subject to the same ceiling as a fresh render.
+/// * `timeout` — a deadline on the whole Merman operation. Merman only observes it at its own
+///   checkpoints (cooperative cancellation), so an operation can overrun by the work between
+///   two of them. Tripping it is reported as
+///   [`RenderError::Engine`](crate::RenderError::Engine) with a message starting with
+///   "render cancelled".
+///
+/// Limits are not part of the cache key: the same source under the same style renders the
+/// same bytes, whichever budget admitted it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RenderLimits {
+    /// Maximum source size in bytes, after trimming.
+    pub max_source_bytes: Option<usize>,
+    /// Maximum generated SVG size in bytes.
+    pub max_svg_bytes: Option<usize>,
+    /// Deadline for the whole render operation.
+    pub timeout: Option<Duration>,
+}
+
+impl RenderLimits {
+    /// No ceilings at all, for offline batch jobs that control their own input.
+    pub const fn unlimited() -> Self {
+        Self {
+            max_source_bytes: None,
+            max_svg_bytes: None,
+            timeout: None,
+        }
+    }
+
+    /// Keeps the default byte ceilings and drops the time budget.
+    pub const fn without_timeout(self) -> Self {
+        Self {
+            timeout: None,
+            ..self
+        }
+    }
+}
+
+impl Default for RenderLimits {
+    fn default() -> Self {
+        Self {
+            max_source_bytes: Some(DEFAULT_MAX_SOURCE_BYTES),
+            max_svg_bytes: Some(DEFAULT_MAX_SVG_BYTES),
+            timeout: Some(DEFAULT_TIMEOUT),
+        }
+    }
+}
 
 /// How the rendered SVG expresses its colors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -52,6 +129,8 @@ pub struct RenderOptions {
     /// Render XY charts with the native pipeline. `false` keeps Merman's chart renderer, which
     /// is what a caller comparing against Mermaid v12 pixel output wants.
     pub xychart_native: bool,
+    /// Resource budget for this render ([`RenderLimits::default`] unless set).
+    pub limits: RenderLimits,
 }
 
 /// Optional per-request overrides applied onto a [`RenderOptions`] via
@@ -89,6 +168,7 @@ impl Default for RenderOptions {
             color_mode: SvgColorMode::Resolved,
             interactive: false,
             xychart_native: true,
+            limits: RenderLimits::default(),
         }
     }
 }
@@ -188,6 +268,30 @@ impl RenderOptions {
     /// Turns the native XY chart renderer on or off.
     pub fn xychart_native(mut self, native: bool) -> Self {
         self.xychart_native = native;
+        self
+    }
+
+    /// Replaces the whole resource budget (see [`RenderLimits`]).
+    pub fn limits(mut self, limits: RenderLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Sets the deadline for this render; `None` removes the time budget.
+    pub fn timeout(mut self, timeout: Option<Duration>) -> Self {
+        self.limits.timeout = timeout;
+        self
+    }
+
+    /// Sets the source byte ceiling; `None` removes it.
+    pub fn max_source_bytes(mut self, max: Option<usize>) -> Self {
+        self.limits.max_source_bytes = max;
+        self
+    }
+
+    /// Sets the SVG byte ceiling; `None` removes it.
+    pub fn max_svg_bytes(mut self, max: Option<usize>) -> Self {
+        self.limits.max_svg_bytes = max;
         self
     }
 

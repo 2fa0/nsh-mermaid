@@ -358,6 +358,7 @@ let custom = render_mermaid(
 - 在 Rust 中可通过 `from_shiki_theme(&shiki_theme)`、在 TSX 中可通过 `fromShikiTheme(theme)` 直接从 Shiki / VS Code TextMate 主题提取配色。
 - 有主题 JSON 文件时直接用 `from_shiki_theme_json(&json)`：允许 JSONC 注释与尾逗号，`scope` 支持逗号串或数组，8 位带 Alpha 的选区色会按 `bg` 混合成实色。
 - XY Chart 相关开关：`interactive(true)` 输出悬停气泡，`color_mode(SvgColorMode::CssVars)` 输出 CSS 变量，`xychart_native(false)` 回到 Merman 的 XY Chart 渲染器。
+- 资源预算：每次渲染默认限制源码 128 KiB、产物 SVG 4 MiB、整次渲染 2 秒。`RenderOptions::limits(RenderLimits::unlimited())` 全关，`.max_source_bytes(..)` / `.max_svg_bytes(..)` / `.timeout(..)` 单独调整；超限返回 `RenderError::TooLarge`，超时或取消返回以 `render cancelled` 开头的 `RenderError::Engine`。缓存命中同样受产物上限约束。
 
 ### 4. 终端 ASCII / Unicode 渲染
 

@@ -1,6 +1,6 @@
 # 用 Rust 生成第一张 Mermaid 流程图
 
-准备好 Rust 1.88+ 和 Cargo，首次构建需要联网下载依赖。下面固定使用已验证的 [0.3.0 标签](https://github.com/2fa0/nsh-mermaid/tree/0.3.0)，不需要 NSH、Node.js 或浏览器参与渲染。要用流式组件、`fit`、PNG 字体这些 0.4.0 接口，见文末「用开发版」。
+准备好 Rust 1.88+ 和 Cargo，首次构建需要联网下载依赖。下面固定使用已验证的 [0.4.0 标签](https://github.com/2fa0/nsh-mermaid/tree/0.4.0)，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
 
 ## 1. 创建项目
 
@@ -12,7 +12,7 @@ cd mermaid-demo
 把下面一行加到 `Cargo.toml` 已有的 `[dependencies]` 下。已有同名依赖时，替换那一行。
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.3.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast"] }
 ```
 
 ## 2. 替换 src/main.rs
@@ -55,12 +55,12 @@ let diagram = render_mermaid(source, &options)?;
 
 `transparent(true)` 去掉不透明底色，适合贴在自己的深色卡片上；可用主题名见 README 的「内置主题」，拼错名会被 `diagnose()` 指出来。
 
-## 5. 导出 PNG（需要带 `png` 的实现）
+## 5. 导出 PNG（需要 `png` feature）
 
-`0.3.0` 标签还没有 `to_png`（实测报 `no method named to_png`）。这一步要用开发版，或等 `0.4.0` 发布后换成版本号依赖：
+`to_png` 从 `0.4.0` 起提供，要显式打开 `png` feature：
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast", "png"] }
 ```
 
 ```rust
@@ -72,7 +72,7 @@ PNG 是把同一份 SVG 光栅化，所以主题、透明背景和留白与预�
 
 ## 6. 在终端看图
 
-`render_mermaid_ascii` 在 `0.3.0` 就有，不需要额外 feature：
+`render_mermaid_ascii` 不需要额外 feature：
 
 ```rust
 use nsh_mermaid::{AsciiRenderOptions, render_mermaid_ascii};
@@ -85,10 +85,7 @@ println!("{text}");
 
 ## 7. 不想装 Rust 依赖时
 
-`render` 子命令和 `--help` 是开发版（以及 `0.4.0` 起）的能力，发布包里有：
-
-
-发布包里带一个零依赖的命令行工具，stdin 进、文件出：
+`render` 子命令和 `--help` 从 `0.4.0` 起提供。发布包里带一个零依赖的命令行工具，stdin 进、文件出：
 
 ```sh
 nsh-mermaid-cli render diagram.mmd -o diagram.svg
@@ -98,15 +95,15 @@ nsh-mermaid-cli render diagram.mmd --format unicode
 
 下载地址和按平台解压的命令见 README 的「下载命令行工具」。
 
-## 用开发版
+## 用 `main` 上的开发版
 
-`main` 上有还没发布到标签的接口（流式显示、`fit`、PNG 字体、CLI `--help` / `--format` / `--theme`）。试用时把依赖换成：
+`main` 上有还没打标签的改动（资源预算、内存感知缓存、异步渲染）。试用时把依赖换成：
 
 ```toml
 nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
 ```
 
-接口在 `0.4.0` 标签发布前不保证兼容；`0.4.0` 把 `MermaidViewProps` 的字段从 23 个扩到 31 个，逐字段写结构体字面量的代码需要补 `..Default::default()`，迁移示例见 README。
+`main` 上的接口不保证兼容。已经发布的 `0.4.0` 把 `MermaidViewProps` 的字段从 23 个扩到 31 个，逐字段写结构体字面量的代码需要补 `..Default::default()`，迁移示例见 README。
 
 ## XY 图、主题 JSON 与浏览器换肤（0.4.0 起）
 

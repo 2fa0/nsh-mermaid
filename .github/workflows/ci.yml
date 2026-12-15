@@ -39,6 +39,28 @@ jobs:
       - name: cargo test
         run: cargo test --locked ${{ matrix.args }}
 
+  cross-platform:
+    name: Cross-platform (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: cross-${{ matrix.os }}
+      # Every feature and target compiles on macOS and Windows (the rasterizer and the NSH
+      # bindings included); the tests that need real fonts only run on Linux.
+      - name: Build every feature and target
+        run: cargo build --locked --all-features --all-targets
+      - name: Test the default feature set
+        run: cargo test --locked
+      - name: Test the headless engine
+        run: cargo test --locked --no-default-features --features fast
+
   msrv:
     name: Minimum supported Rust (1.88)
     runs-on: ubuntu-latest

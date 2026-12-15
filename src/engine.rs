@@ -5,16 +5,15 @@ use std::sync::OnceLock;
 
 use svgtypes::Color;
 
+pub use merman::OperationControl;
 use merman::model::MermaidConfig;
 use merman::svg::SvgPipeline;
-use merman::{
-    LayoutBackend, OperationControl, PrepareSourceRequest, PreparedSource, Renderer, SvgRequest,
-};
+use merman::{LayoutBackend, PrepareSourceRequest, PreparedSource, Renderer, SvgRequest};
 
 use crate::cache;
 pub use crate::cache::clear_render_cache;
 pub use crate::error::RenderError;
-use crate::options::{RenderOptions, SvgColorMode};
+use crate::options::{RenderLimits, RenderOptions, SvgColorMode};
 use crate::preprocess::{DiagramType, detect_diagram_type, parse_input};
 use crate::svg::canvas::try_apply_svg_canvas;
 use crate::svg::{
@@ -55,6 +54,9 @@ pub(crate) fn renderer() -> &'static Renderer {
 
 /// Renders Mermaid source to SVG and a base64 `data:` URI using full [`RenderOptions`]
 /// and the in-memory LRU cache.
+///
+/// The source is admitted against [`RenderOptions::limits`] first, then the cache is consulted;
+/// a cache hit is subject to the same SVG size ceiling as a fresh render.
 pub fn render_mermaid(
     source: &str,
     options: &RenderOptions,
@@ -63,12 +65,14 @@ pub fn render_mermaid(
     if trimmed.is_empty() {
         return Err(RenderError::EmptySource);
     }
+    check_source_size(trimmed, &options.limits)?;
 
     if let Some(hit) = cache::get(trimmed, options) {
+        check_svg_size(&hit.svg, &options.limits)?;
         return Ok(hit);
     }
 
-    let rendered = render_mermaid_uncached(trimmed, options)?;
+    let rendered = render_mermaid_uncached_controlled(trimmed, options, &control(options))?;
     cache::insert(trimmed, options, rendered.clone());
     Ok(rendered)
 }
@@ -78,10 +82,26 @@ pub fn render_mermaid_uncached(
     source: &str,
     options: &RenderOptions,
 ) -> Result<RenderedDiagram, RenderError> {
+    render_mermaid_uncached_controlled(source, options, &control(options))
+}
+
+/// The render path behind both public entry points: admission, Merman, canvas polish and the
+/// `data:` URI, all sharing one [`OperationControl`] so a caller can cancel or time it out.
+///
+/// The control is cloneable and its cancellation is shared, so passing the same one to every
+/// stage stops the whole operation at the next checkpoint. The `component` module relies on
+/// that to abandon a render whose text has already been replaced.
+pub fn render_mermaid_uncached_controlled(
+    source: &str,
+    options: &RenderOptions,
+    control: &OperationControl,
+) -> Result<RenderedDiagram, RenderError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err(RenderError::EmptySource);
     }
+    check_source_size(trimmed, &options.limits)?;
+    control_cancelled(control)?;
 
     let explicit_colors = options.resolved_colors();
     let palette = explicit_colors.as_ref().map(DiagramColors::resolve);
@@ -111,6 +131,7 @@ pub fn render_mermaid_uncached(
             return finish_native_chart_svg(svg, options, &chart_palette);
         }
     }
+
     let use_dagre = family == DiagramType::Flowchart
         && [options.node_spacing, options.layer_spacing]
             .into_iter()
@@ -118,14 +139,13 @@ pub fn render_mermaid_uncached(
             .any(|spacing| spacing.is_finite() && spacing > 0.0);
     let configured = renderer_with_defaults(options, palette.as_ref(), family, use_dagre)?;
     let mut engine = configured.as_ref().unwrap_or_else(|| renderer());
-    let prepare = |source: &str| prepare_svg(engine, source);
     let mut rendered_source = input.first();
-    let mut prepared = match prepare(rendered_source) {
+    let mut prepared = match prepare_svg(engine, rendered_source, control) {
         Ok(prepared) => prepared,
         Err(original) => match input.second() {
             Some(decoded) => {
                 rendered_source = decoded;
-                prepare(rendered_source).map_err(|_| original)?
+                prepare_svg(engine, rendered_source, control).map_err(|_| original)?
             }
             None => return Err(original),
         },
@@ -141,7 +161,7 @@ pub fn render_mermaid_uncached(
         source_options.theme = MermaidTheme::Default;
         source_theme = renderer_with_defaults(&source_options, None, family, use_dagre)?;
         engine = source_theme.as_ref().unwrap_or_else(|| renderer());
-        prepared = prepare_svg(engine, rendered_source)?;
+        prepared = prepare_svg(engine, rendered_source, control)?;
     }
 
     // NSH rasterizes with resvg, which drops HTML labels in foreignObject.
@@ -155,8 +175,8 @@ pub fn render_mermaid_uncached(
         request
     };
     let svg = engine
-        .render_prepared_svg_data(&prepared, request, OperationControl::new())
-        .map_err(|err| RenderError::Engine(err.to_string()))?;
+        .render_prepared_svg_data(&prepared, request, control.clone())
+        .map_err(engine_error)?;
 
     let config = &prepared.metadata().effective_config;
     let uses_palette = palette.is_some() && config.get_str("theme") == Some("base");
@@ -219,6 +239,7 @@ pub fn render_mermaid_uncached(
         style.font_size = None;
     }
     let svg = apply_svg_styles(&svg, &style);
+    check_svg_size(&svg, &options.limits)?;
     let data_uri = encode_svg_data_uri(&svg);
 
     Ok(RenderedDiagram {
@@ -265,6 +286,7 @@ fn finish_native_chart_svg(
     // The chart resolves its own font sizes per role during layout.
     style.font_size = None;
     let svg = apply_svg_styles(&svg, &style);
+    check_svg_size(&svg, &options.limits)?;
     let data_uri = encode_svg_data_uri(&svg);
     Ok(RenderedDiagram {
         svg,
@@ -292,14 +314,76 @@ fn opaque_background(color: Option<&str>, fallback: &str) -> String {
     )
 }
 
-fn prepare_svg(renderer: &Renderer, source: &str) -> Result<PreparedSource, RenderError> {
+fn prepare_svg(
+    renderer: &Renderer,
+    source: &str,
+    control: &OperationControl,
+) -> Result<PreparedSource, RenderError> {
     renderer
-        .prepare_source(PrepareSourceRequest::new(source, OperationControl::new()))
+        .prepare_source(PrepareSourceRequest::new(source, control.clone()))
         .map_err(|err| match err {
             merman::RenderError::NoDiagram => RenderError::NoDiagramDetected,
-            err => RenderError::Engine(err.to_string()),
+            err => engine_error(err),
         })?
         .ok_or(RenderError::NoDiagramDetected)
+}
+
+/// One control per render, carrying the caller's deadline when it set one.
+fn control(options: &RenderOptions) -> OperationControl {
+    let control = OperationControl::new();
+    match options.limits.timeout {
+        Some(timeout) => control.with_deadline(timeout),
+        None => control,
+    }
+}
+
+/// Refuses a source larger than the caller's ceiling before anything parses it.
+fn check_source_size(source: &str, limits: &RenderLimits) -> Result<(), RenderError> {
+    match limits.max_source_bytes {
+        Some(max) if source.len() > max => Err(RenderError::TooLarge(format!(
+            "source is {} bytes, over the {max}-byte limit",
+            source.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses an SVG larger than the caller's ceiling before it is base64-encoded.
+fn check_svg_size(svg: &str, limits: &RenderLimits) -> Result<(), RenderError> {
+    match limits.max_svg_bytes {
+        Some(max) if svg.len() > max => Err(RenderError::TooLarge(format!(
+            "rendered SVG is {} bytes, over the {max}-byte limit",
+            svg.len()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Reports `control`'s own terminal state, if it already has one.
+fn control_cancelled(control: &OperationControl) -> Result<(), RenderError> {
+    match control.checkpoint() {
+        Ok(()) => Ok(()),
+        Err(cancelled) => Err(cancelled_error(cancelled)),
+    }
+}
+
+/// Merman's errors keep their message; a cooperative stop says so in a fixed prefix so callers
+/// can tell a cancelled or timed-out render from a broken diagram without matching prose.
+fn engine_error(err: merman::RenderError) -> RenderError {
+    match err {
+        merman::RenderError::Cancelled(cancelled) => {
+            RenderError::Engine(cancelled_running(cancelled))
+        }
+        err => RenderError::Engine(err.to_string()),
+    }
+}
+
+fn cancelled_error(cancelled: merman::OperationCancelled) -> RenderError {
+    RenderError::Engine(cancelled_running(cancelled))
+}
+
+fn cancelled_running(cancelled: merman::OperationCancelled) -> String {
+    format!("render cancelled: {cancelled}")
 }
 
 fn renderer_with_defaults(

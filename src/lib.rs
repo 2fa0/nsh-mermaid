@@ -87,12 +87,15 @@ pub use cache::{CACHE_CAPACITY, clear_render_cache, render_cache_len};
 pub use debounce::{Coalescer, DEFAULT_MAX_WAIT_MS, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 pub use diagnostic::{Diagnostic, diagnose};
 pub use engine::{
-    RenderedDiagram, render_mermaid, render_mermaid_svg, render_mermaid_svg_uncached,
-    render_mermaid_uncached,
+    OperationControl, RenderedDiagram, render_mermaid, render_mermaid_svg,
+    render_mermaid_svg_uncached, render_mermaid_uncached, render_mermaid_uncached_controlled,
 };
 pub use error::RenderError;
 pub use layout::{DisplayBounds, SizeError, display_size};
-pub use options::{DEFAULT_PADDING, RenderOptionOverrides, RenderOptions, SvgColorMode};
+pub use options::{
+    DEFAULT_MAX_SOURCE_BYTES, DEFAULT_MAX_SVG_BYTES, DEFAULT_PADDING, DEFAULT_TIMEOUT,
+    RenderLimits, RenderOptionOverrides, RenderOptions, SvgColorMode,
+};
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError, PngOptions};
 pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
