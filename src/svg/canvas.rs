@@ -1,6 +1,6 @@
 //! SVG `viewBox` extraction, padding expansion, and `resvg`-compatible canvas backdrop injection.
 
-use super::{extract_attr, find_svg_open_tag, format_num, upsert_attr};
+use super::{expand_self_closing_root, extract_attr, find_svg_open_tag, format_num, upsert_attr};
 
 /// Parsed SVG `viewBox` rectangle.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -81,6 +81,9 @@ pub(crate) fn try_apply_svg_canvas(
     bg_fill: Option<&str>,
     padding: f32,
 ) -> Option<(String, f32, f32)> {
+    // A self-closing root has no "inside": expand it before adding a backdrop.
+    let expanded = expand_self_closing_root(svg);
+    let svg = expanded.as_ref();
     let pad = if padding.is_finite() && padding > 0.0 {
         padding
     } else {

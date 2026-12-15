@@ -1,6 +1,63 @@
-//! Native Mermaid diagram rendering for Native Shell (NSH) powered by Merman,
-//! featuring a `beautiful-mermaid`–inspired two-color theming engine, 15 curated themes,
-//! custom SVG style overrides, and ASCII / Unicode terminal rendering.
+//! Mermaid diagrams rendered in pure Rust: SVG, PNG and terminal text, with no WebView,
+//! no Node.js and no browser. NSH components are included but optional.
+//!
+//! # Render SVG
+//!
+//! ```
+//! use nsh_mermaid::{RenderOptions, render_mermaid};
+//!
+//! let diagram = render_mermaid(
+//!     "flowchart LR\n  A[输入] --> B[渲染] --> C[完成]",
+//!     &RenderOptions::default(),
+//! )?;
+//! assert!(diagram.svg.starts_with("<svg"));
+//! assert!(diagram.data_uri.starts_with("data:image/svg+xml;base64,"));
+//! assert!(diagram.width > 0.0 && diagram.height > 0.0);
+//! # Ok::<(), nsh_mermaid::RenderError>(())
+//! ```
+//!
+//! # Pick colors
+//!
+//! A preset, or Mono Mode derived from two colors:
+//!
+//! ```
+//! use nsh_mermaid::{MermaidTheme, RenderOptions, render_mermaid};
+//!
+//! let night = render_mermaid(
+//!     "flowchart LR\n  A --> B",
+//!     &RenderOptions::with_theme(MermaidTheme::TokyoNight),
+//! )?;
+//! let mono = render_mermaid("flowchart LR\n  A --> B", &RenderOptions::mono("#0a1628", "#60a5fa"))?;
+//! assert_ne!(night.svg, mono.svg);
+//! # Ok::<(), nsh_mermaid::RenderError>(())
+//! ```
+//!
+//! # Terminal text
+//!
+//! ```
+//! use nsh_mermaid::{AsciiRenderOptions, render_mermaid_ascii};
+//!
+//! let text = render_mermaid_ascii("flowchart LR\n  A --> B", &AsciiRenderOptions::default())?;
+//! assert!(text.contains('A'));
+//! # Ok::<(), nsh_mermaid::RenderError>(())
+//! ```
+//!
+//! # PNG
+//!
+//! With the `png` feature, `RenderedDiagram::to_png` rasterizes the same SVG the preview
+//! shows; the `png` module documents the limits and the font options.
+//!
+//! # Advanced
+//!
+//! The front page covers the three entry points most callers need. The rest lives in modules:
+//! [`cache`] (LRU render cache), [`stream`] and [`debounce`] (display state while a fence is
+//! still being written), [`diagnostic`] (structured parse failures with positions),
+//! [`layout`] (fit-to-width sizing), [`preprocess`] (source detection and entity decoding),
+//! [`theme`] and [`mod@svg`] (palettes and SVG post-processing), [`ascii`] (terminal
+//! rendering), [`options`] (every render setting) and the `component` module with the `nsh`
+//! feature (the NSH view).
+//!
+//! Every entry point shows up as a re-export below; the modules explain them in depth.
 
 pub mod ascii;
 pub mod cache;
@@ -34,9 +91,9 @@ pub use error::RenderError;
 pub use layout::{DisplayBounds, SizeError, display_size};
 pub use options::{DEFAULT_PADDING, RenderOptionOverrides, RenderOptions};
 #[cfg(feature = "png")]
-pub use png::{MAX_PIXELS, PngError};
+pub use png::{MAX_PIXELS, PngError, PngOptions};
 pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
-pub use stream::{ViewContent, ViewState};
+pub use stream::{Commit, ViewContent, ViewState};
 pub use svg::SvgStyleOptions;
 pub use theme::{
     DiagramColors, MermaidTheme, ResolvedPalette, ShikiTheme, ShikiTokenColor, from_shiki_theme,

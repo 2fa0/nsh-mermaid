@@ -29,6 +29,64 @@ pub(crate) fn find_svg_open_tag(svg: &str) -> Option<(usize, usize)> {
     Some((start, end))
 }
 
+/// The SVG with a self-closing root tag (`<svg …/>`) expanded to `<svg …></svg>`.
+///
+/// Children are inserted right after the open tag; with a self-closing root there is no
+/// "inside", so whatever a canvas or style pass adds would land after the root element and the
+/// document would have two.
+pub(crate) fn expand_self_closing_root(svg: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    let Some((start, end)) = find_svg_open_tag(svg) else {
+        return Cow::Borrowed(svg);
+    };
+    let tag = &svg[start..=end];
+    let Some(stripped) = tag.strip_suffix("/>") else {
+        return Cow::Borrowed(svg);
+    };
+
+    let mut out = String::with_capacity(svg.len() + 9);
+    out.push_str(&svg[..start]);
+    out.push_str(stripped.trim_end());
+    out.push_str("></svg>");
+    out.push_str(&svg[end + 1..]);
+    Cow::Owned(out)
+}
+
+/// Removes chart-drawn background rectangles (`<rect class="background">`), which Mermaid
+/// emits for some chart families and which would otherwise paint an opaque canvas inside a
+/// transparent render.
+pub(crate) fn remove_chart_background(svg: &str) -> String {
+    if !svg.contains("background") {
+        return svg.to_owned();
+    }
+
+    let mut out = String::with_capacity(svg.len());
+    let mut cursor = 0;
+    while let Some(rel) = svg[cursor..].find("<rect") {
+        let start = cursor + rel;
+        let Some(end_rel) = svg[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel + 1;
+        let tag = &svg[start..end];
+        let is_background = extract_attr(tag, "class")
+            .is_some_and(|class| class.split_whitespace().any(|token| token == "background"))
+            && extract_attr(tag, "data-nsh-backdrop").is_none();
+        out.push_str(&svg[cursor..start]);
+        if is_background && tag.ends_with("/>") {
+            // Dropped entirely: an empty rect with no fill is the same picture without the tag.
+        } else if is_background {
+            out.push_str(&upsert_attr(tag, "fill", "none"));
+        } else {
+            out.push_str(tag);
+        }
+        cursor = end;
+    }
+    out.push_str(&svg[cursor..]);
+    out
+}
+
 /// Finds the value byte span `(start, end)` inside quotes for attribute `name` within a single XML tag.
 /// Performs zero heap allocations while respecting attribute-name boundaries.
 pub(crate) fn find_attr_value_span(tag: &str, name: &str) -> Option<(usize, usize)> {

@@ -159,6 +159,45 @@ flowchart LR
         .expect("styled flowchart should render");
     assert!(out.svg.contains("Success"));
     assert!(out.svg.contains("Warning"));
+
+    // The labels proving the source parsed say nothing about the styles being applied. Merman
+    // writes classDef/style as inline `style="fill:… !important"`, so look for either form.
+    let lower = out.svg.to_ascii_lowercase();
+    let has_paint = |chunk: &str, property: &str, value: &str| {
+        chunk.contains(&format!("{property}=\"{value}\""))
+            || chunk.contains(&format!("{property}:{value}"))
+    };
+    let chunks: Vec<&str> = lower
+        .split("<path")
+        .chain(lower.split("<rect"))
+        .chain(lower.split("<polygon"))
+        .collect();
+
+    assert!(
+        chunks
+            .iter()
+            .any(|chunk| has_paint(chunk, "fill", "#22c55e")
+                && has_paint(chunk, "stroke", "#15803d")),
+        "classDef ok must reach a node shape"
+    );
+    assert!(
+        chunks
+            .iter()
+            .any(|chunk| has_paint(chunk, "fill", "#f59e0b")
+                && has_paint(chunk, "stroke", "#b45309")),
+        "style B must reach a node shape"
+    );
+
+    // The edge carries the linkStyle color and width, not just the label.
+    assert!(
+        chunks.iter().any(|chunk| {
+            has_paint(chunk, "stroke", "#ef4444")
+                && (chunk.contains("stroke-width=\"2\"")
+                    || chunk.contains("stroke-width=\"2px\"")
+                    || chunk.contains("stroke-width:2"))
+        }),
+        "linkStyle must reach the edge path"
+    );
 }
 
 #[test]

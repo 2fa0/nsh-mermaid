@@ -22,8 +22,8 @@ pub fn encode_svg_data_uri(svg: &str) -> String {
 fn encode_base64_into(input: &[u8], out: &mut Vec<u8>) {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-    let mut chunks = input.chunks_exact(3);
-    for chunk in &mut chunks {
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for chunk in chunks {
         let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
         out.push(TABLE[((n >> 18) & 0x3f) as usize]);
         out.push(TABLE[((n >> 12) & 0x3f) as usize]);
@@ -31,7 +31,7 @@ fn encode_base64_into(input: &[u8], out: &mut Vec<u8>) {
         out.push(TABLE[(n & 0x3f) as usize]);
     }
 
-    match chunks.remainder() {
+    match remainder {
         [a] => {
             let n = (*a as u32) << 16;
             out.push(TABLE[((n >> 18) & 0x3f) as usize]);

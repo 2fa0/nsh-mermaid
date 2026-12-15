@@ -15,11 +15,11 @@ use crate::cache;
 pub use crate::cache::clear_render_cache;
 pub use crate::error::RenderError;
 use crate::options::RenderOptions;
-use crate::preprocess::{
-    DiagramType, decode_mermaid_source, detect_diagram_type, normalize_flowchart_quotes,
-};
+use crate::preprocess::{DiagramType, detect_diagram_type, parse_input};
 use crate::svg::canvas::try_apply_svg_canvas;
-use crate::svg::{apply_svg_styles, encode_svg_data_uri, recolor_family_defaults};
+use crate::svg::{
+    apply_svg_styles, encode_svg_data_uri, recolor_family_defaults, remove_chart_background,
+};
 pub use crate::theme::MermaidTheme;
 use crate::theme::ResolvedPalette;
 use crate::theme::directive::render_config_json;
@@ -82,6 +82,8 @@ pub fn render_mermaid_uncached(
     }
 
     let palette = options.resolved_palette();
+    // One place decides what gets parsed and in which order (see `preprocess::parse_input`).
+    let input = parse_input(trimmed).ok_or(RenderError::EmptySource)?;
     let family = detect_diagram_type(trimmed);
     let use_dagre = family == DiagramType::Flowchart
         && [options.node_spacing, options.layer_spacing]
@@ -91,17 +93,16 @@ pub fn render_mermaid_uncached(
     let configured = renderer_with_defaults(options, palette.as_ref(), family, use_dagre)?;
     let mut engine = configured.as_ref().unwrap_or_else(|| renderer());
     let prepare = |source: &str| prepare_svg(engine, source);
-    let mut rendered_source = normalize_flowchart_quotes(trimmed, family);
-    let mut prepared = match prepare(&rendered_source) {
+    let mut rendered_source = input.first();
+    let mut prepared = match prepare(rendered_source) {
         Ok(prepared) => prepared,
-        Err(original) => {
-            let decoded = decode_mermaid_source(&rendered_source, family);
-            if decoded == rendered_source {
-                return Err(original);
+        Err(original) => match input.second() {
+            Some(decoded) => {
+                rendered_source = decoded;
+                prepare(rendered_source).map_err(|_| original)?
             }
-            rendered_source = std::borrow::Cow::Owned(decoded);
-            prepare(&rendered_source).map_err(|_| original)?
-        }
+            None => return Err(original),
+        },
     };
 
     // A source-owned theme selects its own colors. Keep host font/layout defaults.
@@ -114,7 +115,7 @@ pub fn render_mermaid_uncached(
         source_options.theme = MermaidTheme::Default;
         source_theme = renderer_with_defaults(&source_options, None, family, use_dagre)?;
         engine = source_theme.as_ref().unwrap_or_else(|| renderer());
-        prepared = prepare_svg(engine, &rendered_source)?;
+        prepared = prepare_svg(engine, rendered_source)?;
     }
 
     // NSH rasterizes with resvg, which drops HTML labels in foreignObject.
@@ -148,10 +149,18 @@ pub fn render_mermaid_uncached(
     let svg = if let Some(palette) = palette.as_ref().filter(|_| uses_palette) {
         recolor_family_defaults(
             &svg,
-            detect_diagram_type(&rendered_source),
+            detect_diagram_type(rendered_source),
             palette,
-            &rendered_source,
+            rendered_source,
         )
+    } else {
+        svg
+    };
+
+    // Some families (XY charts) paint their own canvas inside the SVG. A transparent render
+    // has to drop it too, or the diagram keeps a white sheet under it.
+    let svg = if options.transparent {
+        remove_chart_background(&svg)
     } else {
         svg
     };

@@ -38,6 +38,22 @@ pub(crate) fn char_display_width(ch: char) -> usize {
     }
 }
 
+/// Zero-width characters that belong to the glyph before them: combining marks, variation
+/// selectors and joiners. Other zero-width code points (control characters) carry no text.
+fn is_zero_width_mark(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200D
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xE0100..=0xE01EF
+    )
+}
+
 /// Returns the total monospace terminal display width of `s`.
 pub(crate) fn str_display_width(s: &str) -> usize {
     s.chars().map(char_display_width).sum()
@@ -111,6 +127,8 @@ impl Glyphs {
 pub struct AsciiCanvas {
     rows: Vec<Vec<char>>,
     roles: Vec<Vec<Option<CharRole>>>,
+    /// Combining marks, variation selectors and joiners attached to the glyph in the same cell.
+    marks: Vec<Vec<String>>,
 }
 
 impl AsciiCanvas {
@@ -118,6 +136,7 @@ impl AsciiCanvas {
         Self {
             rows: vec![vec![' '; width]; height],
             roles: vec![vec![None; width]; height],
+            marks: vec![vec![String::new(); width]; height],
         }
     }
 
@@ -125,38 +144,86 @@ impl AsciiCanvas {
         if y >= self.rows.len() {
             self.rows.resize_with(y + 1, Vec::new);
             self.roles.resize_with(y + 1, Vec::new);
+            self.marks.resize_with(y + 1, Vec::new);
         }
         if x >= self.rows[y].len() {
             let new_w = x + 1;
             self.rows[y].resize(new_w, ' ');
             self.roles[y].resize(new_w, None);
+            self.marks[y].resize(new_w, String::new());
         }
     }
 
-    pub fn set(&mut self, x: usize, y: usize, ch: char, role: CharRole) {
-        self.ensure_size(x, y);
-        if ch != WIDE_CONT {
-            if self.rows[y][x] == WIDE_CONT && x > 0 {
-                self.rows[y][x - 1] = ' ';
-            }
-            if x + 1 < self.rows[y].len() && self.rows[y][x + 1] == WIDE_CONT {
-                self.rows[y][x + 1] = ' ';
-            }
+    /// Empties one cell, taking along any wide glyph it is part of.
+    ///
+    /// A leftover continuation cell is skipped when rendering, so the text to its right would
+    /// slide one column left: the pair has to go together.
+    fn erase(&mut self, x: usize, y: usize) {
+        if y >= self.rows.len() || x >= self.rows[y].len() {
+            return;
         }
+        if self.rows[y][x] == WIDE_CONT && x > 0 {
+            self.rows[y][x - 1] = ' ';
+            self.roles[y][x - 1] = None;
+            self.marks[y][x - 1].clear();
+        }
+        if self.rows[y][x] != ' '
+            && self.rows[y][x] != WIDE_CONT
+            && x + 1 < self.rows[y].len()
+            && self.rows[y][x + 1] == WIDE_CONT
+        {
+            self.rows[y][x + 1] = ' ';
+            self.roles[y][x + 1] = None;
+            self.marks[y][x + 1].clear();
+        }
+        self.rows[y][x] = ' ';
+        self.roles[y][x] = None;
+        self.marks[y][x].clear();
+    }
+
+    /// Writes one cell without touching its neighbours (the caller erased them already).
+    fn put(&mut self, x: usize, y: usize, ch: char, role: CharRole) {
+        self.ensure_size(x, y);
         self.rows[y][x] = ch;
         self.roles[y][x] = Some(role);
+        self.marks[y][x].clear();
     }
 
+    /// Writes one character, detaching any wide glyph it lands on.
+    pub fn set(&mut self, x: usize, y: usize, ch: char, role: CharRole) {
+        self.ensure_size(x, y);
+        self.erase(x, y);
+        self.put(x, y, ch, role);
+    }
+
+    /// Writes `text` at `(x, y)`, keeping combining marks with the glyph they modify.
+    ///
+    /// A wide glyph claims two cells: both are cleared first, so overwriting one half never
+    /// leaves the other half behind. Zero-width marks (accents, variation selectors, joiners)
+    /// are appended to the glyph before them instead of being dropped.
     pub fn write_text(&mut self, x: usize, y: usize, text: &str, role: CharRole) {
         let mut col = x;
+        let mut base: Option<usize> = None;
         for ch in text.chars() {
-            let w = char_display_width(ch);
-            if w == 0 {
+            if is_zero_width_mark(ch) {
+                if let Some(base) = base {
+                    self.marks[y][base].push(ch);
+                }
                 continue;
             }
-            self.set(col, y, ch, role);
+            let w = char_display_width(ch);
+            if w == 0 {
+                base = None;
+                continue;
+            }
+            self.ensure_size(col + w - 1, y);
+            for cell in col..col + w {
+                self.erase(cell, y);
+            }
+            self.put(col, y, ch, role);
+            base = Some(col);
             if w == 2 {
-                self.set(col + 1, y, WIDE_CONT, role);
+                self.put(col + 1, y, WIDE_CONT, role);
             }
             col += w;
         }
@@ -301,13 +368,29 @@ impl AsciiCanvas {
             .rows
             .iter()
             .zip(self.roles.iter())
-            .map(|(row, role_row)| {
+            .zip(self.marks.iter())
+            .map(|((row, role_row), mark_row)| {
                 let trimmed_len = row
                     .iter()
                     .rposition(|&c| c != ' ')
                     .map(|idx| idx + 1)
                     .unwrap_or(0);
-                colorize_line(&row[..trimmed_len], &role_row[..trimmed_len], theme, mode)
+                // Flatten to display characters: skip wide continuations (the wide glyph
+                // already prints both columns) and append each cell's combining marks.
+                let mut chars = Vec::with_capacity(trimmed_len);
+                let mut roles = Vec::with_capacity(trimmed_len);
+                for x in 0..trimmed_len {
+                    if row[x] == WIDE_CONT {
+                        continue;
+                    }
+                    chars.push(row[x]);
+                    roles.push(role_row[x]);
+                    for mark in mark_row[x].chars() {
+                        chars.push(mark);
+                        roles.push(role_row[x]);
+                    }
+                }
+                colorize_line(&chars, &roles, theme, mode)
             })
             .collect();
 
@@ -352,6 +435,78 @@ mod tests {
         let out = c.render_to_string(&AsciiTheme::default(), ColorMode::None);
         assert!(out.contains("◄┄┄┄►"));
         assert!(out.contains('|') && out.contains('v'));
+    }
+
+    /// §14 of the audit: overwriting half of a wide glyph left its continuation cell behind,
+    /// and rendering skips those, so everything to the right slid one column left.
+    #[test]
+    fn overwriting_a_wide_glyph_leaves_no_continuation_behind() {
+        let mut c = AsciiCanvas::new(8, 1);
+        c.write_text(3, 0, "X", CharRole::Text);
+        c.write_text(1, 0, "中", CharRole::Text);
+        c.write_text(0, 0, "文", CharRole::Text);
+
+        let out = c.render_to_string(&AsciiTheme::default(), ColorMode::None);
+        assert_eq!(out, "文 X");
+        // The columns a terminal would use, not just the characters kept.
+        assert_eq!(str_display_width(&out), 4);
+    }
+
+    #[test]
+    fn a_narrow_glyph_over_a_wide_one_clears_both_cells() {
+        let mut c = AsciiCanvas::new(8, 1);
+        c.write_text(1, 0, "中", CharRole::Text);
+        c.write_text(5, 0, "X", CharRole::Text);
+        c.write_text(2, 0, "y", CharRole::Text);
+
+        let out = c.render_to_string(&AsciiTheme::default(), ColorMode::None);
+        assert_eq!(out, "  y  X");
+        assert_eq!(str_display_width(&out), 6);
+    }
+
+    /// §15 of the audit: combining marks, variation selectors and joiners are part of the glyph.
+    #[test]
+    fn zero_width_marks_stay_with_their_glyph() {
+        for (text, expected) in [
+            ("e\u{0301}", "e\u{0301}"),
+            ("\u{2615}\u{FE0F}", "\u{2615}\u{FE0F}"),
+            ("\u{1F469}\u{200D}\u{1F469}", "\u{1F469}\u{200D}\u{1F469}"),
+        ] {
+            let mut c = AsciiCanvas::new(20, 1);
+            c.write_text(0, 0, text, CharRole::Text);
+            c.write_text(8, 0, "|", CharRole::Border);
+            let out = c.render_to_string(&AsciiTheme::default(), ColorMode::None);
+            assert!(out.contains(expected), "{text:?} became {out:?}");
+            // The mark adds no display column: the border stays where the layout put it.
+            let border_col = str_display_width(out.split('|').next().unwrap_or_default());
+            assert_eq!(border_col, 8, "{text:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn colored_output_keeps_the_same_columns_as_plain() {
+        let mut c = AsciiCanvas::new(8, 1);
+        c.write_text(0, 0, "中e\u{0301}", CharRole::Text);
+        c.write_text(6, 0, "X", CharRole::Text);
+        let plain = c.render_to_string(&AsciiTheme::default(), ColorMode::None);
+        let colored = c.render_to_string(&AsciiTheme::default(), ColorMode::TrueColor);
+        let stripped: String = {
+            let mut out = String::new();
+            let mut chars = colored.chars();
+            while let Some(ch) = chars.next() {
+                if ch == '\u{1b}' {
+                    for next in chars.by_ref() {
+                        if next == 'm' {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                out.push(ch);
+            }
+            out
+        };
+        assert_eq!(stripped, plain);
     }
 
     #[test]

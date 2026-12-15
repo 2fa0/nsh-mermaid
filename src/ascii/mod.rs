@@ -1,8 +1,11 @@
 //! ASCII / Unicode terminal diagram rendering subsystem modeled after `beautiful-mermaid/src/ascii/`.
 //!
-//! Renders Mermaid diagrams (Flowchart, State, Sequence, Class, ER) into clean Unicode
-//! box-drawing or pure ASCII art with optional 16-color, 256-color, 24-bit TrueColor ANSI,
-//! or HTML `<span>` colorization derived from any [`MermaidTheme`] or [`DiagramColors`].
+//! Renders Mermaid diagrams into clean Unicode box-drawing or pure ASCII art with optional
+//! 16-color, 256-color, 24-bit TrueColor ANSI, or HTML `<span>` colorization derived from any
+//! [`MermaidTheme`] or [`DiagramColors`].
+//!
+//! Merman's terminal renderer draws flowcharts, state, sequence, class, ER, pie, gantt,
+//! mindmap and XY charts; other types report an error rather than a partial drawing.
 
 pub mod ansi;
 pub mod canvas;
@@ -15,7 +18,7 @@ use merman::{AsciiRequest, OperationControl, RenderOutput, RenderRequest};
 
 use crate::engine::renderer;
 use crate::error::RenderError;
-use crate::preprocess::{decode_mermaid_source, detect_diagram_type, normalize_flowchart_quotes};
+use crate::preprocess::parse_input;
 use crate::theme::{DiagramColors, MermaidTheme, parse_hex_rgb};
 
 pub use ansi::{AsciiTheme, CharRole, ColorMode, diagram_colors_to_ascii_theme};
@@ -159,29 +162,28 @@ pub fn render_mermaid_ascii(
     }
 
     let render = |source: &str| {
-        let mut request = AsciiRequest::default();
-        request.options = terminal;
         renderer().render(RenderRequest::ascii(
             source,
             OperationControl::new(),
-            request,
+            AsciiRequest {
+                options: terminal,
+                ..AsciiRequest::default()
+            },
         ))
     };
-    let family = detect_diagram_type(trimmed);
-    let source = normalize_flowchart_quotes(trimmed, family);
-    let output = render(&source)
+    let input = parse_input(source).ok_or(RenderError::EmptySource)?;
+    let output = render(input.first())
         .or_else(|error| {
+            // A crash or a layout failure is not something decoding entities can fix.
             if !matches!(
                 error,
                 merman::RenderError::Parse(_) | merman::RenderError::NoDiagram
             ) {
                 return Err(error);
             }
-            let decoded = decode_mermaid_source(&source, family);
-            if decoded == source {
-                Err(error)
-            } else {
-                render(&decoded).map_err(|_| error)
+            match input.second() {
+                Some(decoded) => render(decoded).map_err(|_| error),
+                None => Err(error),
             }
         })
         .map_err(|error| match error {

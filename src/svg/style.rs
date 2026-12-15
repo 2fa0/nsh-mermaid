@@ -4,9 +4,23 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use super::{extract_attr, find_svg_open_tag, format_num, upsert_attr};
+use super::{expand_self_closing_root, extract_attr, find_svg_open_tag, format_num, upsert_attr};
 
 const RECT_STROKE_ATTR: &str = "data-nsh-stroke";
+
+/// Class tokens that mark a rect as a node shape rather than a data mark or a band: Mermaid
+/// gives flowchart, state and ER nodes `label-container`, sequence actors `actor`, clusters
+/// `cluster`, and some families `node`. Bars, legend swatches, gantt tasks, journey sections
+/// and chart canvases carry other classes (or none) and keep what the renderer drew.
+const NODE_CLASS_TOKENS: [&str; 4] = ["label-container", "node", "actor", "cluster"];
+
+fn is_node_rect(tag: &str) -> bool {
+    extract_attr(tag, "class").is_some_and(|class| {
+        class
+            .split_whitespace()
+            .any(|token| NODE_CLASS_TOKENS.contains(&token))
+    })
+}
 
 /// Custom SVG styling overrides applied on top of any theme preset or custom palette.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -77,6 +91,9 @@ pub fn apply_svg_styles(svg: &str, style: &SvgStyleOptions) -> String {
         return svg.to_owned();
     }
 
+    // A self-closing root has no "inside" to insert the style block into.
+    let expanded = expand_self_closing_root(svg);
+    let svg = expanded.as_ref();
     let radius = style.border_radius.filter(|r| r.is_finite() && *r >= 0.0);
     let stroke_width = style.stroke_width.filter(|w| w.is_finite() && *w >= 0.0);
     let working = if radius.is_some() || stroke_width.is_some() {
@@ -169,7 +186,7 @@ fn apply_rect_styles(svg: &str, radius: Option<f32>, mark_stroke: bool) -> Strin
 
         out.push_str(&svg[cursor..start]);
         let mut updated = Cow::Borrowed(tag);
-        if extract_attr(tag, "data-nsh-backdrop").is_none() {
+        if is_node_rect(tag) && extract_attr(tag, "data-nsh-backdrop").is_none() {
             if let Some(radius) = radius.as_deref() {
                 let rounded = upsert_attr(&updated, "rx", radius);
                 updated = Cow::Owned(upsert_attr(&rounded, "ry", radius));
@@ -198,12 +215,91 @@ mod tests {
     }
 
     #[test]
-    fn skips_non_rect_tags_and_updates_existing_rx_ry() {
-        let svg = r#"<svg viewBox="0 0 20 20"><rectangle/><rect x="1" rx="2" ry="2"/><rect data-nsh-backdrop="true" x="0"/></svg>"#;
+    fn skips_non_rect_tags_and_updates_node_rectangles() {
+        let svg = concat!(
+            r#"<svg viewBox="0 0 20 20">"#,
+            r#"<rectangle/>"#,
+            r#"<rect class="node" x="1" rx="2" ry="2"/>"#,
+            r#"<rect class="basic label-container" x="2"/>"#,
+            r#"<rect data-nsh-backdrop="true" x="0"/>"#,
+            r#"<rect x="3" width="4" height="4"/>"#,
+            r#"</svg>"#,
+        );
         let out = apply_svg_styles(svg, &SvgStyleOptions::default().border_radius(7.5));
         assert!(out.contains("<rectangle/>"));
-        assert!(out.contains(r#"<rect x="1" rx="7.5" ry="7.5"/>"#));
+        assert!(out.contains(r#"<rect class="node" x="1" rx="7.5" ry="7.5"/>"#));
+        assert!(out.contains(r#"<rect class="basic label-container" x="2" rx="7.5" ry="7.5"/>"#));
         assert!(out.contains(r#"<rect data-nsh-backdrop="true" x="0"/>"#));
+        // A rectangle with no node class is a data mark or a canvas: left alone.
+        assert!(out.contains(r#"<rect x="3" width="4" height="4"/>"#));
+    }
+
+    /// §07 of the audit: radius and the stroke markers belong to node shapes only. The other
+    /// rectangles in the sample are the offenders seen in real output.
+    #[test]
+    fn only_node_rects_get_the_radius_and_stroke_marker() {
+        let svg = concat!(
+            r##"<svg viewBox="0 0 100 100">"##,
+            r##"<rect data-nsh-backdrop="true" x="0" y="0" width="100" height="100" fill="#ffffff"/>"##,
+            r##"<rect class="background" width="100" height="100" fill="white"/>"##,
+            r##"<rect class="basic label-container" x="10" y="10" width="40" height="20"/>"##,
+            r##"<rect class="task task0" rx="3" x="0" y="50" width="80" height="10"/>"##,
+            r##"<rect x="60" y="10" width="8" height="8" style="fill:rgb(236, 236, 255)"/>"##,
+            r##"<rect class="actor actor-top" x="20" y="70" width="30" height="15"/>"##,
+            r##"</svg>"##,
+        );
+        let out = apply_svg_styles(
+            svg,
+            &SvgStyleOptions::default()
+                .border_radius(8.0)
+                .stroke_width(3.0),
+        );
+
+        let rect_for = |needle: &str| -> String {
+            let chunk = out
+                .split("<rect")
+                .find(|chunk| chunk.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} present in {out}"));
+            chunk.split('>').next().unwrap_or_default().to_string()
+        };
+
+        // Nodes: rounded and marked for the stroke rule.
+        for node in ["basic label-container", "actor actor-top"] {
+            let tag = rect_for(node);
+            assert!(tag.contains(r#"rx="8" ry="8""#), "{node}: {tag}");
+            assert!(tag.contains("data-nsh-stroke"), "{node}: {tag}");
+        }
+
+        // Data marks, bands and canvases keep the renderer's own geometry and no marker.
+        for other in [
+            "data-nsh-backdrop",
+            "class=\"background\"",
+            "class=\"task task0\"",
+            "width=\"8\" height=\"8\"",
+        ] {
+            let tag = rect_for(other);
+            assert!(!tag.contains("data-nsh-stroke"), "{other}: {tag}");
+            assert!(
+                !tag.contains(r#"rx="8""#),
+                "{other} must not be rounded: {tag}"
+            );
+        }
+        // The gantt task keeps the radius its renderer chose.
+        assert!(rect_for("task task0").contains(r#"rx="3""#));
+    }
+
+    /// §13 of the audit: a self-closing root has no children, so the style block must still end
+    /// up inside the document.
+    #[test]
+    fn a_style_block_lands_inside_a_self_closing_root() {
+        let out = apply_svg_styles(
+            r#"<svg viewBox="0 0 100 100"/>"#,
+            &SvgStyleOptions::default().stroke_width(2.0),
+        );
+        assert!(out.starts_with("<svg viewBox=\"0 0 100 100\">"), "{out}");
+        assert!(out.contains("<style"), "{out}");
+        assert!(out.ends_with("</svg>"), "{out}");
+        assert_eq!(out.matches("<svg").count(), 1);
     }
 
     #[test]

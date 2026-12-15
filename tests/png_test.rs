@@ -109,3 +109,30 @@ fn chinese_labels_produce_a_non_empty_raster() {
         "text and shapes cover more than a stray pixel"
     );
 }
+
+/// The glyphs themselves, not just "some pixels were drawn": two labels of the same width
+/// and the same layout must differ where the characters differ. A host with no CJK font draws
+/// every one of them with the same fallback box, so the two rasters would be identical.
+#[test]
+fn chinese_glyphs_are_actually_drawn() {
+    let first = render("flowchart LR\n  A[开始] --> B[完成]", true);
+    let second = render("flowchart LR\n  A[甲乙] --> B[完成]", true);
+    assert_eq!(
+        (first.width, first.height),
+        (second.width, second.height),
+        "the two sources must keep the same layout for the comparison to mean anything"
+    );
+
+    let first = decode(&first.to_png(2.0).expect("PNG is produced"));
+    let second = decode(&second.to_png(2.0).expect("PNG is produced"));
+    assert_eq!((first.width, first.height), (second.width, second.height));
+
+    let differing = (0..first.height)
+        .flat_map(|y| (0..first.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| first.pixel(x, y) != second.pixel(x, y))
+        .count();
+    assert!(
+        differing > (first.width * first.height / 1000) as usize,
+        "different characters must draw differently ({differing} pixels)"
+    );
+}

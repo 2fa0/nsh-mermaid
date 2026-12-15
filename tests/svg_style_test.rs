@@ -7,6 +7,29 @@ use nsh_mermaid::{
     render_mermaid_uncached,
 };
 
+/// A custom rule that contradicts a typed one is not an error: both are emitted, the typed
+/// first, so the custom rule wins by cascade order. This is what "the custom rule wins" means
+/// for a conflict, and the test pins the order rather than trusting it.
+#[test]
+fn a_conflicting_custom_rule_comes_after_the_typed_one() {
+    let out = apply_svg_styles(
+        "<svg></svg>",
+        &SvgStyleOptions::default()
+            .font_size(12.0)
+            .font_weight(700)
+            .opacity(0.5)
+            .custom_css("text { font-size: 20px; opacity: 1; }"),
+    );
+    let typed = out.find("font-size: 12px").expect("typed rule emitted");
+    let custom = out
+        .find("text { font-size: 20px; opacity: 1; }")
+        .expect("custom rule emitted");
+    assert!(typed < custom, "the custom rule must come last: {out}");
+    // The typed rules still describe the same element, so the pair is a real conflict.
+    assert!(out.contains("font-weight: 700;"));
+    assert!(out.contains("svg { opacity: 0.5; }"));
+}
+
 #[test]
 fn injects_custom_css_and_typed_style_overrides() {
     let src = "flowchart LR\n  A[Alpha] --> B[Beta]";
@@ -32,7 +55,7 @@ fn typed_rect_styles_preserve_custom_canvas_backdrop() {
     let raw = concat!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">"#,
         r##"<rect data-nsh-backdrop="true" x="0" y="0" width="100" height="100" fill="#18181b"/>"##,
-        r#"<rect x="10" y="10" width="40" height="20" rx="2"/>"#,
+        r#"<rect class="basic label-container" x="10" y="10" width="40" height="20" rx="2"/>"#,
         "</svg>"
     );
     let custom_css = "rect[data-nsh-backdrop] { stroke: red; stroke-width: 2px; }";
@@ -52,7 +75,7 @@ fn typed_rect_styles_preserve_custom_canvas_backdrop() {
     );
     assert!(
         styled.contains(
-            r#"<rect x="10" y="10" width="40" height="20" rx="10" ry="10" data-nsh-stroke="true"/>"#
+            r#"<rect class="basic label-container" x="10" y="10" width="40" height="20" rx="10" ry="10" data-nsh-stroke="true"/>"#
         ),
         "node rect should receive corner radii and match the typed stroke selector"
     );

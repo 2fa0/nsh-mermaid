@@ -6,7 +6,7 @@
 
 use merman::{OperationControl, PrepareSourceRequest};
 
-use crate::preprocess::{decode_mermaid_source, detect_diagram_type, normalize_flowchart_quotes};
+use crate::preprocess::parse_input;
 
 /// What the parser said about a source that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,39 +26,50 @@ pub struct Diagnostic {
 
 /// The first structured parse diagnostic for `source`, if the engine reports one.
 ///
-/// The engine parses normalized text: flowchart quotes are re-quoted and entities are decoded
-/// before it runs. When either step changed the source, byte spans no longer point into what the
-/// caller wrote, so line and column are omitted instead of being guessed. The code, message and
-/// help are reported either way.
+/// The engine first parses the caller's text (after flowchart quote normalization) and only
+/// falls back to the entity-decoded form when that fails. This follows the same order, so the
+/// reported error is the one the caller would see and its span belongs to text they wrote:
+///
+/// * The parse runs on `source` minus surrounding whitespace, exactly like the render path, so
+///   a leading blank line shifts the reported line the same way it shifts the user's editor.
+/// * When quote normalization replaced bytes, byte spans no longer point into the caller's text:
+///   line and column are omitted instead of being guessed. The code, message and help are
+///   reported either way. A failing fallback parse never loses the position it did have: the
+///   reported error is always the one from the caller's own text, whose span still maps.
+/// * A source that only fails after entity decoding is not a failure at all (the engine
+///   succeeds), so no diagnostic is returned for it.
 pub fn diagnose(source: &str) -> Option<Diagnostic> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    let family = detect_diagram_type(trimmed);
-    let normalized = normalize_flowchart_quotes(trimmed, family);
-    let decoded = decode_mermaid_source(&normalized, family);
-    let parsed = if decoded == normalized {
-        normalized
-    } else {
-        std::borrow::Cow::Owned(decoded)
-    };
-    let faithful = parsed == trimmed;
+    // Byte offset of the parsed text inside `source`: the parse skips leading whitespace,
+    // which still counts for the caller's line and column.
+    let prefix = source.len() - source.trim_start().len();
 
-    let error = crate::engine::renderer()
-        .prepare_source(PrepareSourceRequest::new(&parsed, OperationControl::new()))
-        .err()?;
+    let input = parse_input(source)?;
+    let renderer = crate::engine::renderer();
+
+    let error = prepare_error(renderer, input.first())?;
+    if let Some(decoded) = input.second()
+        && prepare_error(renderer, decoded).is_none()
+    {
+        // The decoded form parses, so the render path succeeds: there is no error to explain.
+        return None;
+    }
+
     let merman::RenderError::Parse(diagnostic) = error else {
         return None;
     };
 
     let details = diagnostic.terminal_diagnostic_details();
-    let position = if faithful {
-        details.span.and_then(|span| position(trimmed, span.start))
-    } else {
-        None
-    };
+    // The span is relative to the prepared text; it is only the caller's text when
+    // normalization changed nothing.
+    let position = details
+        .span
+        .filter(|span| input.faithful() && span.start <= trimmed.len())
+        .and_then(|span| position(source, prefix + span.start));
     let (line, column) = match position {
         Some((line, column)) => (Some(line), Some(column)),
         None => (None, None),
@@ -73,7 +84,14 @@ pub fn diagnose(source: &str) -> Option<Diagnostic> {
     })
 }
 
-/// 1-based line and column of a byte offset, when it lands on a character boundary.
+/// The engine's own parse error for `text`, if it has one.
+fn prepare_error(renderer: &merman::Renderer, text: &str) -> Option<merman::RenderError> {
+    renderer
+        .prepare_source(PrepareSourceRequest::new(text, OperationControl::new()))
+        .err()
+}
+
+/// 1-based line and column of a byte offset in `source`, when it lands on a character boundary.
 fn position(source: &str, offset: usize) -> Option<(u32, u32)> {
     if offset > source.len() || !source.is_char_boundary(offset) {
         return None;
@@ -91,10 +109,16 @@ fn position(source: &str, offset: usize) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preprocess::{DiagramType, normalize_flowchart_quotes};
+
+    /// The failure, with its position, for a source written the way a caller writes it.
+    fn failure(source: &str) -> Diagnostic {
+        diagnose(source).expect("the parser reports a diagnostic")
+    }
 
     #[test]
     fn a_parse_error_carries_a_code_and_the_user_position() {
-        let diagnostic = diagnose("flowchart LR\n  A[broken\n").expect("parser reports a span");
+        let diagnostic = failure("flowchart LR\n  A[broken\n");
         assert!(
             diagnostic
                 .code
@@ -105,7 +129,7 @@ mod tests {
         );
         assert!(!diagnostic.message.is_empty());
         assert_eq!(diagnostic.line, Some(2), "{diagnostic:?}");
-        assert!(diagnostic.column.is_some(), "{diagnostic:?}");
+        assert_eq!(diagnostic.column, Some(4), "{diagnostic:?}");
     }
 
     #[test]
@@ -116,6 +140,78 @@ mod tests {
     #[test]
     fn empty_source_has_no_engine_diagnostic() {
         assert_eq!(diagnose("   \n"), None);
+    }
+
+    /// Leading blank lines move the line, never the column: the parse still starts at the
+    /// first non-whitespace byte, but that byte is no longer line 1 for the caller.
+    #[test]
+    fn leading_blank_lines_shift_the_line_only() {
+        let diagnostic = failure("\n\nflowchart LR\n  A[broken\n");
+        assert_eq!(diagnostic.line, Some(4), "{diagnostic:?}");
+        assert_eq!(diagnostic.column, Some(4), "{diagnostic:?}");
+
+        let indented = failure("   \n\tflowchart LR\n  A[broken\n");
+        assert_eq!(indented.line, Some(3), "{indented:?}");
+        assert_eq!(indented.column, Some(4), "{indented:?}");
+    }
+
+    #[test]
+    fn crlf_line_endings_report_the_same_position() {
+        let diagnostic = failure("flowchart LR\r\n  A[broken\r\n");
+        assert_eq!(diagnostic.line, Some(2), "{diagnostic:?}");
+        assert_eq!(diagnostic.column, Some(4), "{diagnostic:?}");
+    }
+
+    /// §"诊断列号" of the audit: Chinese text *before* the error on the same line used to be
+    /// counted by bytes when the span came from a re-encoded source. The column is the
+    /// character the user sees.
+    #[test]
+    fn a_column_counts_chinese_characters_before_the_error() {
+        // Line 2: `  A[中文] --> B[broken`; the `[` of B is the 14th character.
+        let diagnostic = failure("flowchart LR\n  A[中文] --> B[broken\n");
+        assert_eq!(diagnostic.line, Some(2), "{diagnostic:?}");
+        assert_eq!(diagnostic.column, Some(14), "{diagnostic:?}");
+
+        // The same line with two ASCII characters in place of each CJK pair keeps the column
+        // only if the count is characters, so compare the two directly.
+        let ascii = failure("flowchart LR\n  A[ab] --> B[broken\n");
+        assert_eq!(ascii.column, Some(14), "{ascii:?}");
+    }
+
+    #[test]
+    fn columns_count_characters_not_bytes() {
+        // `中` and `文` are three bytes each; the caret sits after two characters.
+        let diagnostic = failure("flowchart LR\n  A[中文标签\n");
+        assert_eq!(diagnostic.line, Some(2), "{diagnostic:?}");
+        assert_eq!(diagnostic.column, Some(4), "{diagnostic:?}");
+    }
+
+    /// An entity in the label makes the decoded retry differ, but the failing parse is the one
+    /// on the caller's own text, so the position still maps.
+    #[test]
+    fn a_position_survives_an_entity_in_the_failing_label() {
+        let diagnostic = failure("flowchart LR\n  A[&amp; broken\n");
+        assert_eq!(diagnostic.line, Some(2), "{diagnostic:?}");
+        assert_eq!(diagnostic.column, Some(4), "{diagnostic:?}");
+    }
+
+    /// Quote normalization rewrites the label before a `&quot;` that ends it, so the parser's
+    /// span no longer points into the caller's text. The code survives, the position does not.
+    #[test]
+    fn a_rewritten_label_reports_no_position() {
+        // `&quot;…&quot;` inside a label is re-quoted to `"…"` before parsing.
+        let source = "flowchart LR\n  A[&quot;first&quot;] --> B[broken\n";
+        let normalized = normalize_flowchart_quotes(source, DiagramType::Flowchart);
+        assert_ne!(
+            normalized.as_ref(),
+            source.trim(),
+            "the sample must exercise quote normalization"
+        );
+
+        let diagnostic = failure(source);
+        assert!(diagnostic.code.is_some(), "{diagnostic:?}");
+        assert_eq!(diagnostic.line, None, "{diagnostic:?}");
+        assert_eq!(diagnostic.column, None, "{diagnostic:?}");
     }
 
     #[test]

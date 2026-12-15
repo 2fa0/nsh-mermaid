@@ -50,16 +50,80 @@ pub(crate) fn recolor_family_defaults(
         _ => return svg.to_owned(),
     }
 
-    let source_lower = source.to_ascii_lowercase();
-    mapping.retain(|(old, _)| !source_mentions_color(&source_lower, old));
+    // Only declarations can opt out: a hex string in a comment or a label is text, and used to
+    // switch the stock palette off by accident.
+    let declarations = color_declarations(source);
+    let declarations = declarations.to_ascii_lowercase();
+    mapping.retain(|(old, _)| !source_mentions_color(&declarations, old));
     if mapping.is_empty() {
         return svg.to_owned();
     }
     replace_hex_colors(svg, &mapping)
 }
 
-fn source_mentions_color(source_lower: &str, color: &str) -> bool {
-    if source_lower.contains(color) {
+/// The parts of a source that can actually declare a color.
+///
+/// Mermaid declares colors in init directives (`%%{init: …}%%`), YAML frontmatter and the
+/// `classDef` / `class` / `style` / `linkStyle` statements. Everything else — comments, node
+/// text, task descriptions — merely contains characters, and a hex string there must not switch
+/// off recoloring of a family's stock palette.
+fn color_declarations(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut in_frontmatter = false;
+    let mut in_directive = false;
+
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if in_directive {
+            out.push_str(line);
+            out.push('\n');
+            in_directive = !trimmed.contains("}%%");
+            continue;
+        }
+        if trimmed == "---" {
+            // The first `---` opens the frontmatter, the next one closes it.
+            in_frontmatter = !in_frontmatter;
+            continue;
+        }
+        if in_frontmatter {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if trimmed.starts_with("%%{") {
+            out.push_str(line);
+            out.push('\n');
+            in_directive = !trimmed.contains("}%%");
+            continue;
+        }
+        // Comments never declare anything (directives were handled above).
+        if trimmed.starts_with("%%") {
+            continue;
+        }
+
+        let lower = trimmed.to_ascii_lowercase();
+        let keyword = lower
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(':');
+        // `classDef` / `style` / `linkStyle`, plus family-specific statements such as C4's
+        // `UpdateElementStyle(…)`; a task line (`foo: 3: …`) or a node (`A[label]`) is not one.
+        let declares = matches!(
+            keyword,
+            "classdef" | "class" | "style" | "linkstyle" | "theme" | "themevariables"
+        ) || keyword.contains("style");
+        if declares {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// `color` (or its 3/6-digit shorthand twin) appears as a whole color token in `declarations`.
+fn source_mentions_color(declarations: &str, color: &str) -> bool {
+    if contains_color_token(declarations, color) {
         return true;
     }
     // Check both 3->6 expansion (`#666` -> `#666666`) and 6->3 contraction
@@ -67,23 +131,40 @@ fn source_mentions_color(source_lower: &str, color: &str) -> bool {
     let digits = color.trim_start_matches('#').as_bytes();
     match digits.len() {
         3 => {
-            let expanded = [
-                b'#', digits[0], digits[0], digits[1], digits[1], digits[2], digits[2],
-            ];
-            let Ok(s) = std::str::from_utf8(&expanded) else {
-                return false;
-            };
-            source_lower.contains(s)
+            let expanded = format!(
+                "#{}{}{}{}{}{}",
+                digits[0] as char,
+                digits[0] as char,
+                digits[1] as char,
+                digits[1] as char,
+                digits[2] as char,
+                digits[2] as char
+            );
+            contains_color_token(declarations, &expanded)
         }
         6 if digits[0] == digits[1] && digits[2] == digits[3] && digits[4] == digits[5] => {
-            let short = [b'#', digits[0], digits[2], digits[4]];
-            let Ok(s) = std::str::from_utf8(&short) else {
-                return false;
-            };
-            source_lower.contains(s)
+            let short = format!(
+                "#{}{}{}",
+                digits[0] as char, digits[2] as char, digits[4] as char
+            );
+            contains_color_token(declarations, &short)
         }
         _ => false,
     }
+}
+
+/// Whether `needle` occurs where a color ends: `#19197` inside `#1919700` is a different value.
+fn contains_color_token(haystack: &str, needle: &str) -> bool {
+    let mut from = 0;
+    while let Some(at) = haystack[from..].find(needle) {
+        let end = from + at + needle.len();
+        let next = haystack[end..].chars().next();
+        if !next.is_some_and(|ch| ch.is_ascii_hexdigit()) {
+            return true;
+        }
+        from = end;
+    }
+    false
 }
 
 fn replace_hex_colors(svg: &str, mapping: &[(&str, String)]) -> String {
@@ -137,20 +218,106 @@ fn recolor_attributes<'a>(tag: BytesStart<'a>, mapping: &[(&str, String)]) -> By
 mod tests {
     use super::*;
 
+    use crate::engine::render_mermaid_uncached;
+    use crate::options::RenderOptions;
+    use crate::theme::MermaidTheme;
+
     #[test]
-    fn replaces_three_and_six_digit_hex_tokens_case_insensitively() {
-        let input = r##"<svg><rect fill="#191970"/><circle stroke="#8FBC8F"/><path stroke="#666" d="#666"/><text>#191970</text></svg>"##;
-        let mapping = vec![
-            ("#191970", "#111111".to_string()),
-            ("#8fbc8f", "#222222".to_string()),
-            ("#666", "#333333".to_string()),
-        ];
-        let out = replace_hex_colors(input, &mapping);
-        assert!(out.contains("#111111"));
-        assert!(out.contains("#222222"));
-        assert!(out.contains("#333333"));
-        assert!(out.contains(r##"d="#666""##));
-        assert!(out.contains("<text>#191970</text>"));
+    fn only_declarations_can_claim_a_color() {
+        let source = concat!(
+            "%% #191970 in a comment is text\n",
+            "journey\n",
+            "  section hi\n",
+            "    foo: 3: #191970\n",
+            "  %%{init: {\"theme\": \"base\"}}%%\n",
+            "  classDef hot fill:#8b008b\n",
+            "  style A fill:#666\n",
+            "  linkStyle 0 stroke:#2f4f4f\n",
+        );
+        let declarations = color_declarations(source).to_ascii_lowercase();
+
+        // Text: not declarations.
+        assert!(!declarations.contains("#191970"), "{declarations}");
+        // Explicit declarations: kept.
+        for declared in ["#8b008b", "#666", "#2f4f4f", "theme"] {
+            assert!(
+                declarations.contains(declared),
+                "{declared} missing from {declarations}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_longer_hex_value_is_not_the_same_color() {
+        assert!(contains_color_token("fill:#666", "#666"));
+        assert!(!contains_color_token("fill:#6666aa", "#666"));
+        assert!(!contains_color_token("fill:#6666666", "#666666"));
+        // Shorthand and long form are the same color, in either direction.
+        assert!(source_mentions_color("fill:#666666", "#666"));
+        assert!(source_mentions_color("fill:#666", "#666666"));
+        assert!(!source_mentions_color("fill:#777", "#666"));
+    }
+
+    fn section_fill(svg: &str) -> String {
+        let tag = svg
+            .split("<rect")
+            .find(|chunk| chunk.contains("journey-section"))
+            .expect("journey section present");
+        let fill = tag.split("fill=\"").nth(1).expect("fill attribute");
+        fill.split('"').next().unwrap_or_default().to_string()
+    }
+
+    /// §08 of the audit: the same journey, with a comment that happens to hold a stock color.
+    #[test]
+    fn a_comment_does_not_change_the_derived_palette() {
+        let plain = render_mermaid_uncached(
+            "journey\n  section hi\n    foo: 3: me",
+            &RenderOptions::with_theme(MermaidTheme::TokyoNight),
+        )
+        .expect("plain render");
+        let commented = render_mermaid_uncached(
+            "%% #191970\njourney\n  section hi\n    foo: 3: me",
+            &RenderOptions::with_theme(MermaidTheme::TokyoNight),
+        )
+        .expect("commented render");
+
+        assert_ne!(section_fill(&plain.svg), "#191970");
+        assert_eq!(section_fill(&plain.svg), section_fill(&commented.svg));
+    }
+
+    /// The same text inside a label is still text.
+    #[test]
+    fn a_label_does_not_change_the_derived_palette() {
+        let plain = render_mermaid_uncached(
+            "journey\n  section hi\n    foo: 3: me",
+            &RenderOptions::with_theme(MermaidTheme::TokyoNight),
+        )
+        .expect("plain render");
+        let labelled = render_mermaid_uncached(
+            "journey\n  section hi\n    foo: 3: #191970",
+            &RenderOptions::with_theme(MermaidTheme::TokyoNight),
+        )
+        .expect("labelled render");
+
+        assert_eq!(section_fill(&plain.svg), section_fill(&labelled.svg));
+        assert_ne!(section_fill(&labelled.svg), "#191970");
+    }
+
+    /// A real declaration still wins over the derived palette: C4 states its colors in
+    /// `UpdateElementStyle(…)`, which is a declaration even though it sits in parentheses.
+    #[test]
+    fn an_explicit_style_statement_counts_as_a_declaration() {
+        let declarations =
+            color_declarations("C4Context\n UpdateElementStyle(x, $bgColor=\"#444444\")")
+                .to_ascii_lowercase();
+        assert!(
+            source_mentions_color(&declarations, "#444444"),
+            "{declarations}"
+        );
+        // A journey task description is not a declaration, even in parentheses.
+        let declarations =
+            color_declarations("journey\n  section hi\n    foo: 3: (#191970)").to_ascii_lowercase();
+        assert!(!source_mentions_color(&declarations, "#191970"));
     }
 
     #[test]

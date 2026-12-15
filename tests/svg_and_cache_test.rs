@@ -26,6 +26,53 @@ fn extracts_viewbox_with_negative_origins_and_commas() {
     assert_eq!(extract_svg_dimensions(svg), Some((300.25, 140.5)));
 }
 
+/// §13 of the audit: a self-closing root has no children, so a backdrop must not land after it.
+#[test]
+fn a_backdrop_lands_inside_a_self_closing_root() {
+    let (svg, width, height) =
+        apply_svg_canvas(r#"<svg viewBox="0 0 100 60"/>"#, Some("#123456"), 5.0);
+    assert_eq!((width, height), (110.0, 70.0));
+    assert_eq!(svg.matches("<svg").count(), 1, "one root element: {svg}");
+    assert!(svg.ends_with("</svg>"), "{svg}");
+    let backdrop = svg.find("data-nsh-backdrop").expect("backdrop injected");
+    assert!(
+        backdrop < svg.len() - "</svg>".len(),
+        "backdrop inside: {svg}"
+    );
+    assert!(svg.contains(r#"viewBox="-5 -5 110 70""#), "{svg}");
+}
+
+/// §06 of the audit: some chart families paint their own canvas inside the SVG, which used to
+/// stay white under a transparent render.
+#[test]
+fn a_transparent_render_drops_the_chart_canvas_too() {
+    let source = "xychart-beta\n  x-axis [a, b]\n  bar [1, 2]";
+
+    for theme in [MermaidTheme::Default, MermaidTheme::ZincLight] {
+        let opaque = render_mermaid_uncached(source, &RenderOptions::with_theme(theme))
+            .expect("opaque render");
+        assert!(
+            opaque.svg.contains(r#"class="background""#),
+            "{theme:?} keeps the chart canvas when opaque"
+        );
+        assert!(
+            opaque.svg.contains("data-nsh-backdrop"),
+            "{theme:?} has our own backdrop too"
+        );
+
+        let transparent =
+            render_mermaid_uncached(source, &RenderOptions::with_theme(theme).transparent(true))
+                .expect("transparent render");
+        assert!(
+            !transparent.svg.contains(r#"class="background""#),
+            "{theme:?}: a transparent render must not keep the chart canvas: {}",
+            transparent.svg
+        );
+        assert!(!transparent.svg.contains("data-nsh-backdrop"));
+        assert!(!transparent.svg.contains(r#"fill="white""#));
+    }
+}
+
 #[test]
 fn canvas_padding_scales_dimensions_and_handles_transparent_mode() {
     let src = "flowchart LR\n  A[Start] --> B[End]";

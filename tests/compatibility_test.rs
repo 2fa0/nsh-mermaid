@@ -1,6 +1,17 @@
 //! The compatibility matrix: each sample is detected, rendered, and (where the terminal
 //! renderer supports it) drawn as text. `docs/compatibility.md` is generated from this table —
 //! run `cargo test --test compatibility_test -- --ignored --nocapture` after changing it.
+//!
+//! Two kinds of record live here and must stay apart:
+//!
+//! * what the code can prove — detection, SVG rendering and terminal rendering, measured by the
+//!   generator on every run;
+//! * what a human saw next to official Mermaid, in `MANUAL_CHECKS`, keyed by sample id and
+//!   recorded together with the official version, theme and font it was compared under.
+//!
+//! A human record is never derived from a render, so regenerating the table cannot invent or
+//! drop one: the generator joins the two by id, and a sample without a record shows as
+//! not-yet-compared instead of borrowing a neighbour's result.
 
 use nsh_mermaid::{
     AsciiRenderOptions, DiagramType, MermaidTheme, RenderOptions, detect_diagram_type,
@@ -13,6 +24,108 @@ enum Terminal {
     Supported,
     /// The renderer rejects this sample; the matrix says so instead of promising it.
     Unsupported,
+}
+
+/// A human comparison against official Mermaid for one sample.
+#[derive(Debug, Clone, Copy)]
+struct ManualCheck {
+    /// The sample id this record belongs to.
+    id: &'static str,
+    /// Official Mermaid version the comparison used; `None` when the old comparison did not
+    /// record one, `Some` once it is repeated under a pinned version.
+    official_version: Option<&'static str>,
+    /// Theme and font set on both sides, `None` when unrecorded.
+    setup: Option<&'static str>,
+    /// What differs, as the person doing the comparison wrote it.
+    differences: &'static str,
+}
+
+impl ManualCheck {
+    /// Whether the row can claim a human comparison: a version and a setup were recorded.
+    fn is_recorded(&self) -> bool {
+        self.official_version.is_some() && self.setup.is_some()
+    }
+}
+
+/// The human side of the matrix. Add a row here after comparing a sample by hand; leave the
+/// sample out of this table until then.
+const MANUAL_CHECKS: &[ManualCheck] = &[
+    ManualCheck {
+        id: "flowchart-basic",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "flowchart-subgraph",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "flowchart-classdef",
+        official_version: None,
+        setup: None,
+        differences: "终端不体现手写样式",
+    },
+    ManualCheck {
+        id: "flowchart-chinese",
+        official_version: None,
+        setup: None,
+        differences: "终端按字符宽度重新排版",
+    },
+    ManualCheck {
+        id: "flowchart-linebreak",
+        official_version: None,
+        setup: None,
+        differences: "换行保留为多行文本，不保证逐行基线一致",
+    },
+    ManualCheck {
+        id: "sequence-basic",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "sequence-note",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "class-basic",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "state-basic",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "state-choice",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "er-basic",
+        official_version: None,
+        setup: None,
+        differences: "无",
+    },
+    ManualCheck {
+        id: "quadrant-chart",
+        official_version: None,
+        setup: None,
+        differences: "终端渲染器不支持该类型，SVG 正常",
+    },
+];
+
+fn manual_check(id: &str) -> Option<&'static ManualCheck> {
+    MANUAL_CHECKS.iter().find(|check| check.id == id)
 }
 
 struct Sample {
@@ -41,7 +154,7 @@ const SAMPLES: &[Sample] = &[
     Sample {
         id: "flowchart-classdef",
         kind: DiagramType::Flowchart,
-        syntax: "classDef / class / linkStyle 手写样式",
+        syntax: "`classDef` / `class` / `linkStyle` 手写样式",
         source: "flowchart LR\n  A[Start] --> B[Done]\n  classDef hot fill:#ffe0e0,stroke:#c00,stroke-width:2px\n  class B hot\n  linkStyle 0 stroke:#c00,stroke-width:3px",
         terminal: Terminal::Supported,
     },
@@ -62,14 +175,14 @@ const SAMPLES: &[Sample] = &[
     Sample {
         id: "sequence-basic",
         kind: DiagramType::Sequence,
-        syntax: "参与者别名、消息、loop / alt 片段",
+        syntax: "参与者别名、消息、`loop` / `alt` 片段",
         source: "sequenceDiagram\n  participant App as NSH App\n  participant Ext as nsh-mermaid\n  App->>Ext: <MermaidDiagram code />\n  loop every change\n    Ext-->>App: SVG data URI\n  end\n  alt parse error\n    Ext-->>App: message\n  end",
         terminal: Terminal::Supported,
     },
     Sample {
         id: "sequence-note",
         kind: DiagramType::Sequence,
-        syntax: "Note over 与自消息",
+        syntax: "`Note over` 与自消息",
         source: "sequenceDiagram\n  participant A\n  participant B\n  Note over A,B: shared state\n  A->>A: retry\n  A->>B: send",
         terminal: Terminal::Supported,
     },
@@ -90,7 +203,7 @@ const SAMPLES: &[Sample] = &[
     Sample {
         id: "state-choice",
         kind: DiagramType::State,
-        syntax: "choice 与 note",
+        syntax: "`choice` 与 `note`",
         source: "stateDiagram-v2\n  state check <<choice>>\n  [*] --> check\n  check --> Ok : valid\n  check --> Bad : invalid\n  note right of Bad : keep the last diagram",
         terminal: Terminal::Supported,
     },
@@ -109,6 +222,32 @@ const SAMPLES: &[Sample] = &[
         terminal: Terminal::Supported,
     },
 ];
+
+/// One record per sample, no duplicates, no record for a sample that no longer exists.
+#[test]
+fn the_manual_records_cover_every_sample_once() {
+    for sample in SAMPLES {
+        let records = MANUAL_CHECKS
+            .iter()
+            .filter(|check| check.id == sample.id)
+            .count();
+        assert_eq!(records, 1, "{} needs exactly one manual record", sample.id);
+    }
+    for check in MANUAL_CHECKS {
+        assert!(
+            SAMPLES.iter().any(|sample| sample.id == check.id),
+            "`{}` has a manual record but no sample",
+            check.id
+        );
+    }
+    for check in MANUAL_CHECKS.iter().filter(|check| check.is_recorded()) {
+        assert!(
+            !check.differences.is_empty(),
+            "`{}` claims a comparison without writing down what differs",
+            check.id
+        );
+    }
+}
 
 #[test]
 fn every_sample_is_detected_as_its_documented_type() {
@@ -175,23 +314,54 @@ fn the_documented_terminal_support_matches() {
     }
 }
 
-/// Regenerates the table in `docs/compatibility.md`:
+/// Regenerates the tables in `docs/compatibility.md`:
 /// `cargo test --test compatibility_test -- --ignored --nocapture`.
+///
+/// The SVG and terminal columns come from actually rendering each sample here, not from a
+/// constant, and the last two columns are joined in from `MANUAL_CHECKS`, so the human record
+/// survives every regeneration.
 #[test]
 #[ignore]
 fn print_matrix() {
-    println!("| 图表类型 | 语法点 | 样例 | SVG | 终端 |");
-    println!("| --- | --- | --- | --- | --- |");
+    let options = RenderOptions::with_theme(MermaidTheme::ZincLight);
+
+    println!("| 图表类型 | 语法点 | 样例 | SVG | 终端 | 已对照 | 已知差异 |");
+    println!("| --- | --- | --- | --- | --- | --- | --- |");
     for sample in SAMPLES {
+        let svg = render_mermaid_uncached(sample.source, &options)
+            .ok()
+            .is_some_and(|diagram| {
+                diagram.width > 0.0 && diagram.height > 0.0 && diagram.svg.contains("<svg")
+            });
+        let terminal = render_mermaid_ascii(sample.source, &AsciiRenderOptions::default()).is_ok();
+        let mark = |ok: bool| if ok { "✅" } else { "❌" };
+        let check = manual_check(sample.id);
         println!(
-            "| {:?} | {} | `{}` | ✅ | {} |",
+            "| {:?} | {} | `{}` | {} | {} | {} | {} |",
             sample.kind,
             sample.syntax,
             sample.id,
-            match sample.terminal {
-                Terminal::Supported => "✅",
-                Terminal::Unsupported => "—",
-            }
+            mark(svg),
+            mark(terminal),
+            match check {
+                Some(check) if check.is_recorded() => "是",
+                Some(_) => "待补版本",
+                None => "否",
+            },
+            check.map_or("—", |check| check.differences),
+        );
+    }
+
+    println!();
+    println!("| 样例 | 官方 Mermaid 版本 | 主题 / 字体 | 差异 |");
+    println!("| --- | --- | --- | --- |");
+    for check in MANUAL_CHECKS {
+        println!(
+            "| `{}` | {} | {} | {} |",
+            check.id,
+            check.official_version.unwrap_or("未记录"),
+            check.setup.unwrap_or("未记录"),
+            check.differences,
         );
     }
 }

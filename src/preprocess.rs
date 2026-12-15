@@ -33,7 +33,12 @@ pub fn detect_diagram_type(source: &str) -> DiagramType {
         }
         let first_stmt = line.split(';').next().unwrap_or(line).trim();
         let lower = first_stmt.to_ascii_lowercase();
-        let keyword = lower.split_whitespace().next().unwrap_or("");
+        // `gitGraph:` is the same diagram as `gitGraph`: the colon is optional in that syntax.
+        let keyword = lower
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(':');
 
         return match keyword {
             "flowchart" | "graph" | "flowchart-v2" | "flowchart-elk" => DiagramType::Flowchart,
@@ -57,6 +62,59 @@ pub fn detect_diagram_type(source: &str) -> DiagramType {
     }
 
     DiagramType::Other
+}
+
+/// The texts one parse should try, in order, plus whether the first one is still the caller's
+/// text.
+///
+/// Every entry point — SVG rendering, terminal rendering and [`diagnose`](crate::diagnose) —
+/// trims the source, normalizes flowchart quotes and, only when that fails to parse, retries
+/// with XML/HTML entities decoded. Doing it here keeps the three orders identical, and tells
+/// callers when byte offsets in the parsed text still point into what the user wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParseInput<'a> {
+    first: std::borrow::Cow<'a, str>,
+    second: Option<std::borrow::Cow<'a, str>>,
+    faithful: bool,
+}
+
+impl<'a> ParseInput<'a> {
+    /// The source as the caller wrote it, minus surrounding whitespace, with flowchart quotes
+    /// normalized.
+    pub(crate) fn first(&self) -> &str {
+        &self.first
+    }
+
+    /// The entity-decoded retry, when decoding changes anything.
+    pub(crate) fn second(&self) -> Option<&str> {
+        self.second.as_deref()
+    }
+
+    /// `true` when [`Self::first`] is byte-for-byte what the caller wrote (after trimming), so
+    /// parser offsets map straight back to their source; `false` once quotes were rewritten.
+    pub(crate) fn faithful(&self) -> bool {
+        self.faithful
+    }
+}
+
+/// Prepares `source` for parsing; `None` when it holds nothing but whitespace.
+pub(crate) fn parse_input(source: &str) -> Option<ParseInput<'_>> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let family = detect_diagram_type(trimmed);
+    let normalized = normalize_flowchart_quotes(trimmed, family);
+    let faithful = normalized == trimmed;
+    let decoded = decode_mermaid_source(&normalized, family);
+    let second = (decoded != normalized.as_ref()).then_some(std::borrow::Cow::Owned(decoded));
+
+    Some(ParseInput {
+        first: normalized,
+        second,
+        faithful,
+    })
 }
 
 /// Decodes common XML/HTML entities (`&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;`, `&#39;`,
@@ -279,6 +337,31 @@ pub(crate) fn strip_yaml_frontmatter(source: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gitgraph_keyword_may_carry_a_colon_or_a_direction() {
+        for source in [
+            "gitGraph\n  commit",
+            "gitGraph:\n  commit",
+            "gitGraph LR:\n  commit",
+            "  gitGraph:  \n  commit",
+        ] {
+            assert_eq!(
+                detect_diagram_type(source),
+                DiagramType::GitGraph,
+                "{source:?}"
+            );
+        }
+        assert_eq!(
+            detect_diagram_type("nonsense:\n  commit"),
+            DiagramType::Other
+        );
+        // A trailing colon elsewhere does not break the families that never use one.
+        assert_eq!(
+            detect_diagram_type("flowchart LR\n A-->B"),
+            DiagramType::Flowchart
+        );
+    }
 
     #[test]
     fn decodes_named_decimal_and_hex_xml_entities_safely() {
