@@ -1,0 +1,314 @@
+//! The JSON and NDJSON protocol: one request in, one response out, the same shape in both
+//! modes. One-shot and worker share request decoding and error mapping so a caller cannot get
+//! different answers from the same request depending on how it was sent.
+
+use std::io::{self, BufRead, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use nsh_mermaid::{
+    MermaidTheme, RenderError, RenderOptionOverrides, RenderOptions, diagnose, render_mermaid,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderRequestJson {
+    /// Echoed back exactly as it arrived: kept as raw JSON so a 64-bit identifier is never
+    /// rounded through a float, and a string stays a string.
+    #[serde(default)]
+    pub id: Option<Box<RawValue>>,
+    pub code: String,
+    #[serde(default)]
+    pub theme: Option<String>,
+    /// Ask for machine-readable failures: an unknown theme is an error instead of silently
+    /// falling back, and failures carry an `errorCode` (plus a position when it maps).
+    #[serde(default)]
+    pub strict: Option<bool>,
+    #[serde(default)]
+    pub transparent: Option<bool>,
+    #[serde(default)]
+    pub padding: Option<f32>,
+    #[serde(default)]
+    pub node_spacing: Option<f32>,
+    #[serde(default)]
+    pub layer_spacing: Option<f32>,
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub custom_css: Option<String>,
+    #[serde(default)]
+    pub stroke_width: Option<f32>,
+    #[serde(default)]
+    pub border_radius: Option<f32>,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub bg: Option<String>,
+    #[serde(default)]
+    pub fg: Option<String>,
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub accent: Option<String>,
+    #[serde(default)]
+    pub muted: Option<String>,
+    #[serde(default)]
+    pub surface: Option<String>,
+    #[serde(default)]
+    pub border: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderResponseJson {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<Box<RawValue>>,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<u32>,
+}
+
+impl RenderResponseJson {
+    fn success(id: Option<Box<RawValue>>, diagram: nsh_mermaid::RenderedDiagram) -> Self {
+        Self {
+            id,
+            ok: true,
+            data_uri: Some(diagram.data_uri),
+            width: Some(diagram.width),
+            height: Some(diagram.height),
+            error: None,
+            error_code: None,
+            line: None,
+            column: None,
+        }
+    }
+
+    fn failure(
+        id: Option<Box<RawValue>>,
+        error: String,
+        error_code: Option<String>,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) -> Self {
+        Self {
+            id,
+            ok: false,
+            data_uri: None,
+            width: None,
+            height: None,
+            error: Some(error),
+            error_code,
+            line,
+            column,
+        }
+    }
+
+    /// A request that never reached the renderer: its `id` is unknown, only `errorCode` is.
+    fn invalid_json(err: &serde_json::Error) -> Self {
+        Self::failure(
+            None,
+            format!("Invalid JSON request: {err}"),
+            Some("invalid_json".to_string()),
+            None,
+            None,
+        )
+    }
+}
+
+/// The error code and position a strict request gets for a failed render.
+fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>, Option<u32>) {
+    let named = |name: &str| Some(name.to_string());
+    match err {
+        RenderError::EmptySource => (named("empty_source"), None, None),
+        RenderError::NoDiagramDetected => (named("no_diagram"), None, None),
+        RenderError::Engine(_) => match diagnose(code) {
+            Some(diagnostic) => (
+                diagnostic.code.or_else(|| named("render_error")),
+                diagnostic.line,
+                diagnostic.column,
+            ),
+            None => (named("render_error"), None, None),
+        },
+    }
+}
+
+/// Renders one decoded request into one response.
+pub fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
+    let id = req.id;
+    let strict = req.strict.unwrap_or(false);
+
+    let theme = match req.theme.as_deref() {
+        // Strict mode reports a typo instead of quietly rendering the default theme.
+        Some(raw) if strict => match MermaidTheme::from_name(raw) {
+            Some(theme) => theme,
+            None => {
+                return RenderResponseJson::failure(
+                    id,
+                    format!("Unknown theme `{raw}`"),
+                    Some("unknown_theme".to_string()),
+                    None,
+                    None,
+                );
+            }
+        },
+        Some(raw) => MermaidTheme::from_str_lossy(raw),
+        None => MermaidTheme::Default,
+    };
+    let options = RenderOptions::with_theme(theme)
+        .transparent(req.transparent.unwrap_or(false))
+        .with_overrides(RenderOptionOverrides {
+            bg: req.bg,
+            fg: req.fg,
+            line: req.line,
+            accent: req.accent,
+            muted: req.muted,
+            surface: req.surface,
+            border: req.border,
+            font: req.font,
+            padding: req.padding,
+            node_spacing: req.node_spacing,
+            layer_spacing: req.layer_spacing,
+            custom_css: req.custom_css,
+            stroke_width: req.stroke_width,
+            border_radius: req.border_radius,
+            font_size: req.font_size,
+        });
+
+    let rendered = catch_unwind(AssertUnwindSafe(|| render_mermaid(&req.code, &options)));
+    match rendered {
+        Ok(Ok(diagram)) => RenderResponseJson::success(id, diagram),
+        Ok(Err(err)) => {
+            let (error_code, line, column) = if strict {
+                strict_failure(&req.code, &err)
+            } else {
+                (None, None, None)
+            };
+            RenderResponseJson::failure(id, err.to_string(), error_code, line, column)
+        }
+        Err(_) => RenderResponseJson::failure(
+            id,
+            "Mermaid renderer panicked while processing diagram".to_string(),
+            strict.then(|| "renderer_panic".to_string()),
+            None,
+            None,
+        ),
+    }
+}
+
+fn write_response(out: &mut impl Write, resp: &RenderResponseJson) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, resp)?;
+    out.write_all(b"\n")?;
+    out.flush()
+}
+
+/// NDJSON over stdin/stdout: one response per request line, in order.
+pub fn run_worker() -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+
+    for line in stdin.lock().split(b'\n') {
+        let line = line?;
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let resp = match serde_json::from_slice::<RenderRequestJson>(&line) {
+            Ok(req) => handle_request(req),
+            Err(err) => RenderResponseJson::invalid_json(&err),
+        };
+        write_response(&mut out, &resp)?;
+    }
+
+    Ok(())
+}
+
+/// One request from the whole of stdin, one response on stdout.
+pub fn run_oneshot() -> io::Result<()> {
+    // Bytes, not text: invalid UTF-8 has to come back as one JSON error line like broken JSON
+    // does, instead of failing the read and printing nothing.
+    let mut input = Vec::new();
+    io::stdin().read_to_end(&mut input)?;
+    let stdout = io::stdout();
+    let mut out = io::BufWriter::new(stdout.lock());
+    let resp = match serde_json::from_slice::<RenderRequestJson>(&input) {
+        Ok(req) => handle_request(req),
+        Err(err) => RenderResponseJson::invalid_json(&err),
+    };
+    write_response(&mut out, &resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The response line for a request carrying `id` (raw JSON), as the protocol writes it.
+    fn reply_with_id(id: &str) -> String {
+        let request: RenderRequestJson = serde_json::from_str(&format!(
+            "{{\"id\":{id},\"code\":\"flowchart LR\\nA-->B\"}}"
+        ))
+        .expect("request parses");
+        let id = request.id;
+        serde_json::to_string(&RenderResponseJson::failure(
+            id,
+            "boom".to_string(),
+            None,
+            None,
+            None,
+        ))
+        .expect("response serializes")
+    }
+
+    /// §04 of the audit: identifiers beyond 2^53 used to be rounded to the same float, so two
+    /// requests came back with one id. They are echoed verbatim now.
+    #[test]
+    fn large_integer_ids_come_back_verbatim() {
+        for id in [
+            "18446744073709551615",
+            "18446744073709551617",
+            "18446744073709551618",
+            "-9223372036854775808",
+        ] {
+            let reply = reply_with_id(id);
+            assert!(
+                reply.contains(&format!("\"id\":{id}")),
+                "id {id} must survive: {reply}"
+            );
+        }
+    }
+
+    #[test]
+    fn string_ids_stay_strings() {
+        let reply = reply_with_id("\"18446744073709551617\"");
+        assert!(reply.contains("\"id\":\"18446744073709551617\""), "{reply}");
+        let reply = reply_with_id("\"block-7\"");
+        assert!(reply.contains("\"id\":\"block-7\""), "{reply}");
+    }
+
+    /// The same bytes drive both modes: broken UTF-8 is a parse error, not a dead pipe.
+    #[test]
+    fn invalid_utf8_and_broken_json_are_parse_errors() {
+        for bytes in [&b"\xff"[..], &b"[1,2]"[..], &b"{}"[..]] {
+            assert!(
+                serde_json::from_slice::<RenderRequestJson>(bytes).is_err(),
+                "{bytes:?} must be rejected"
+            );
+        }
+        let request: RenderRequestJson =
+            serde_json::from_slice("{\"code\":\"flowchart LR\\n  A-->B\"}".as_bytes())
+                .expect("a valid request parses");
+        assert!(request.id.is_none());
+    }
+}
