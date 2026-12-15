@@ -1,0 +1,143 @@
+//! The view on a real engine, without a window.
+//!
+//! Rendering moved off the reactive thread, so the interesting behaviour is no longer "the
+//! diagram is there when the update returns": it is that a miss lands eventually, that the
+//! frame in between shows the right thing, and that the newest text wins. These tests drive an
+//! actual app through `nsh-testing`'s headless engine instead of asserting on the pieces.
+
+#![cfg(feature = "nsh")]
+
+use std::time::Duration;
+
+use nsh_core::prelude::*;
+use nsh_mermaid::{
+    MermaidTheme, MermaidView, MermaidViewProps, RenderOptions, clear_render_cache,
+    render_mermaid_uncached,
+};
+use nsh_testing::{Headless, Screen};
+
+/// Nothing is in the cache yet: the first frame of each of these is genuinely a miss.
+const FIRST: &str = "flowchart LR\n  A[Input] --> B[Render] --> C[Done]";
+const SECOND: &str = "flowchart TD\n  A[One] --> B[Two] --> C[Three] --> D[Four]";
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A view whose text a press replaces, with the stream stats on so the test can tell a
+/// diagram from a placeholder by reading text instead of pixels.
+#[component]
+fn Root() -> impl IntoElement {
+    let code = signal(FIRST.to_string());
+    view()
+        .child(MermaidView::element(MermaidViewProps {
+            code: code.into(),
+            // Naming the preset removes the host's appearance from the comparison below.
+            theme: MermaidTheme::TokyoNightLight.as_str().to_string().into(),
+            show_stream_stats: true.into(),
+            ..Default::default()
+        }))
+        .child(
+            view()
+                .child(text("Next"))
+                .on_press(move || code.set(SECOND.to_string())),
+        )
+}
+
+/// The painted size of the diagram, or `None` while there is no image to measure.
+fn diagram_size(screen: &Screen) -> Option<(f32, f32)> {
+    let layout = screen.layout("label:Mermaid diagram").ok().flatten()?;
+    Some((layout.bounds.size.width.0, layout.bounds.size.height.0))
+}
+
+/// The size the same source lays out at with the view's own defaults, rendered outside the
+/// cache so a hit cannot stand in for the answer.
+fn natural_size(source: &str) -> (f32, f32) {
+    let options = RenderOptions::with_theme(MermaidTheme::TokyoNightLight).transparent(true);
+    let diagram = render_mermaid_uncached(source, &options).expect("the sample renders");
+    (diagram.width, diagram.height)
+}
+
+/// Sizes come from the SVG's own `viewBox`, so they compare exactly but for float noise.
+fn assert_size(actual: (f32, f32), expected: (f32, f32)) {
+    let same = (actual.0 - expected.0).abs() < 0.5 && (actual.1 - expected.1).abs() < 0.5;
+    assert!(same, "painted {actual:?}, expected {expected:?}");
+}
+
+#[test]
+fn a_diagram_that_is_not_cached_arrives_after_the_frame_that_asked_for_it() {
+    clear_render_cache();
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Root>());
+    let mut app = Headless::start(config).expect("the app starts");
+    app.first_render().expect("the first frame mounts");
+
+    // The first frame has no diagram to show: the render is running elsewhere. The view must
+    // say so rather than pretend.
+    app.wait_for_within("text:/stream: 1 commits · (placeholder|diagram)/", WAIT)
+        .expect("the caption reports a state");
+
+    // A background render commits on its own, without another prop update.
+    app.wait_until("the diagram drawn in the background", WAIT, |screen| {
+        diagram_size(screen).is_some()
+    })
+    .expect("the background render commits its diagram");
+
+    let painted = diagram_size(app.screen()).expect("a diagram is on screen");
+    assert_size(painted, natural_size(FIRST));
+
+    // The caption counts commits, so it proves which commit the diagram belongs to.
+    app.wait_for_within("text:/stream: 1 commits · diagram/", WAIT)
+        .expect("the first commit shows a diagram");
+    clear_render_cache();
+}
+
+#[test]
+fn new_text_replaces_the_diagram_and_the_new_one_wins() {
+    clear_render_cache();
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Root>());
+    let mut app = Headless::start(config).expect("the app starts");
+    app.first_render().expect("the first frame mounts");
+    app.wait_until("the first diagram", WAIT, |screen| {
+        diagram_size(screen).is_some()
+    })
+    .expect("the first diagram renders");
+    let first = diagram_size(app.screen()).expect("a diagram is on screen");
+
+    app.press("Next").expect("the press lands");
+    let expected = natural_size(SECOND);
+    assert_ne!(first, expected, "the two samples differ in size");
+    app.wait_until("the second diagram", WAIT, |screen| {
+        diagram_size(screen).is_some_and(|size| {
+            (size.0 - expected.0).abs() < 0.5 && (size.1 - expected.1).abs() < 0.5
+        })
+    })
+    .expect("the second source renders into its own diagram");
+
+    // The second commit is the one on screen: 1 commit for the mounted text, 1 for the press.
+    app.wait_for_within("text:/stream: 2 commits · diagram/", WAIT)
+        .expect("the second commit shows its own diagram");
+    clear_render_cache();
+}
+
+#[test]
+fn a_source_that_does_not_parse_reports_an_error_instead_of_an_empty_frame() {
+    clear_render_cache();
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Broken>());
+    let mut app = Headless::start(config).expect("the app starts");
+    app.first_render().expect("the first frame mounts");
+    app.wait_until("the error card", WAIT, |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("Mermaid render error"))
+    })
+    .expect("a failed render says so");
+    clear_render_cache();
+}
+
+/// A view whose source cannot parse.
+#[component]
+fn Broken() -> impl IntoElement {
+    view().child(MermaidView::element(MermaidViewProps {
+        code: "flowchart LR\n  A[unclosed".to_string().into(),
+        ..Default::default()
+    }))
+}

@@ -47,3 +47,7 @@ svgtypes = "0.16"
 
 [dev-dependencies]
 png = "0.18"
+# The view's own tests mount a real app on an engine without a window, so the async render
+# path (placeholder, background commit, stale-result drop) runs for real.
+nsh-testing = { version = "0.9", default-features = false }
+nsh-engine = "0.9"

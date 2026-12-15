@@ -85,6 +85,31 @@ pub fn render_mermaid_shared(
     Ok(cache::insert(trimmed, options, rendered))
 }
 
+/// [`render_mermaid_shared`], rendering under `control` so a caller can cancel or time it out.
+///
+/// Cancelling the control stops the work at Merman's next checkpoint; a result that arrives
+/// anyway is still cached, and a failed or cancelled render caches nothing.
+pub fn render_mermaid_shared_controlled(
+    source: &str,
+    options: &RenderOptions,
+    control: &OperationControl,
+) -> Result<Arc<RenderedDiagram>, RenderError> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Err(RenderError::EmptySource);
+    }
+    check_source_size(trimmed, &options.limits)?;
+    control_cancelled(control)?;
+    if let Some(hit) = cache::get(trimmed, options) {
+        check_svg_size(&hit.svg, &options.limits)?;
+        return Ok(hit);
+    }
+    let rendered = Arc::new(render_mermaid_uncached_controlled(
+        trimmed, options, control,
+    )?);
+    Ok(cache::insert(trimmed, options, rendered))
+}
+
 /// The cached diagram for this request after the same admission a fresh render gets, or `None`.
 ///
 /// This is the synchronous fast path a view uses before it schedules any background work: a
@@ -360,7 +385,7 @@ fn prepare_svg(
 }
 
 /// One control per render, carrying the caller's deadline when it set one.
-fn control(options: &RenderOptions) -> OperationControl {
+pub(crate) fn control(options: &RenderOptions) -> OperationControl {
     let control = OperationControl::new();
     match options.limits.timeout {
         Some(timeout) => control.with_deadline(timeout),

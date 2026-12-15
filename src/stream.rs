@@ -106,6 +106,20 @@ impl ViewState {
         }
     }
 
+    /// Applies the block bookkeeping of one commit, without a result.
+    fn observe(&mut self, commit: &Commit) {
+        let block_changed = self.stream_id.as_deref() != commit.stream_id.as_deref();
+        if block_changed {
+            self.stream_id = commit.stream_id.clone();
+            self.last_ok = None;
+            // The host switched blocks before writing the new text: whatever parses here was
+            // written for the previous block, so wait for text that belongs to this one.
+            self.awaiting_text = !commit.text_changed;
+        } else if commit.text_changed {
+            self.awaiting_text = false;
+        }
+    }
+
     /// The block the retained diagram belongs to.
     pub fn stream_id(&self) -> Option<&str> {
         self.stream_id.as_deref()
@@ -121,6 +135,26 @@ impl ViewState {
         self.awaiting_text
     }
 
+    /// Records a commit whose result is not known yet, and returns what to draw meanwhile.
+    ///
+    /// A render that has to happen elsewhere (a background thread, a rasterizer) leaves a gap
+    /// between the commit and its result. Filling that gap with the wrong thing is what makes
+    /// a view flicker or leak: a new block must show nothing while its own diagram is being
+    /// drawn, while the same block keeps the diagram it already shows.
+    ///
+    /// This does the same block bookkeeping as [`ViewState::content`], so calling `content`
+    /// with the same commit afterwards sees no change and does not drop the retained diagram.
+    pub fn begin(&mut self, commit: &Commit) -> ViewContent {
+        self.observe(commit);
+        if self.awaiting_text {
+            return ViewContent::Placeholder;
+        }
+        match self.last_ok.as_ref() {
+            Some(diagram) => ViewContent::Diagram(Arc::clone(diagram)),
+            None => ViewContent::Placeholder,
+        }
+    }
+
     /// Records one render attempt and returns what to draw.
     ///
     /// The commit's `stream_id` identifies the code block; a new id drops the retained
@@ -134,16 +168,7 @@ impl ViewState {
         commit: &Commit,
         result: Result<Arc<RenderedDiagram>, RenderError>,
     ) -> ViewContent {
-        let block_changed = self.stream_id.as_deref() != commit.stream_id.as_deref();
-        if block_changed {
-            self.stream_id = commit.stream_id.clone();
-            self.last_ok = None;
-            // The host switched blocks before writing the new text: whatever parses here was
-            // written for the previous block, so wait for text that belongs to this one.
-            self.awaiting_text = !commit.text_changed;
-        } else if commit.text_changed {
-            self.awaiting_text = false;
-        }
+        self.observe(commit);
         if self.awaiting_text {
             return ViewContent::Placeholder;
         }
@@ -268,6 +293,71 @@ mod tests {
             state.content(&b_invalid, parse_error()),
             ViewContent::Diagram(diagram(8.0))
         );
+    }
+
+    /// A render that runs elsewhere leaves a gap: the gap shows the block's own diagram, never
+    /// the previous block's.
+    #[test]
+    fn begin_keeps_the_current_block_and_clears_a_new_one() {
+        let mut state = ViewState::new(Some("A".into()));
+        assert_eq!(
+            state.begin(&commit("flowchart LR\nA-->B", Some("A"), true)),
+            ViewContent::Placeholder,
+            "nothing has been rendered yet"
+        );
+        assert_eq!(
+            state.content(&commit("flowchart LR\nA-->B", Some("A"), true), render(1.0)),
+            ViewContent::Diagram(diagram(1.0))
+        );
+
+        // Same block, next chunk of text: keep showing the diagram that is already there.
+        assert_eq!(
+            state.begin(&commit("flowchart LR\nA-->B\n", Some("A"), true)),
+            ViewContent::Diagram(diagram(1.0))
+        );
+
+        // New block: its diagram is not ready, so the gap stays empty.
+        assert_eq!(
+            state.begin(&commit("sequenceDiagram\n  A->>B", Some("B"), true)),
+            ViewContent::Placeholder
+        );
+        assert_eq!(state.last_ok(), None);
+    }
+
+    /// The `content` that follows a `begin` must not treat the commit as a second block switch.
+    #[test]
+    fn a_result_after_begin_still_lands_in_the_block_that_asked_for_it() {
+        let mut state = ViewState::new(Some("A".into()));
+        state.content(&commit("flowchart LR\nA-->B", Some("A"), true), render(1.0));
+
+        let next = commit("sequenceDiagram\n  A->>B: hi", Some("B"), true);
+        assert_eq!(state.begin(&next), ViewContent::Placeholder);
+        assert_eq!(
+            state.content(&next, render(2.0)),
+            ViewContent::Diagram(diagram(2.0))
+        );
+        assert_eq!(state.stream_id(), Some("B"));
+    }
+
+    /// A block whose text has not arrived shows nothing, whether the wait is entered through
+    /// `content` or through `begin`.
+    #[test]
+    fn begin_waits_for_a_new_blocks_own_text() {
+        let mut state = ViewState::new(Some("A".into()));
+        state.content(&commit("flowchart LR\nA-->B", Some("A"), true), render(1.0));
+        let stale = Commit::unchanged_text("flowchart LR\nA-->B", Some("B".into()), true);
+        assert_eq!(state.begin(&stale), ViewContent::Placeholder);
+        assert!(state.is_awaiting_text());
+        assert_eq!(state.last_ok(), None);
+        assert_eq!(
+            state.begin(&Commit::new(
+                "sequenceDiagram\n  A->>B: hi",
+                Some("B".into()),
+                true
+            )),
+            ViewContent::Placeholder
+        );
+        assert!(!state.is_awaiting_text());
     }
 
     #[test]

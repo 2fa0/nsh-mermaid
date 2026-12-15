@@ -1,11 +1,13 @@
+use std::sync::Arc;
 use std::time::Instant;
 
 use nsh_core::prelude::*;
 
 use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
-use crate::engine::render_mermaid_shared;
+use crate::engine::{self, OperationControl, RenderedDiagram, cached_mermaid};
 use crate::layout::{DisplayBounds, display_size};
 use crate::options::{RenderOptionOverrides, RenderOptions};
+use crate::render_task::{self, Seq};
 use crate::stream::{Commit, ViewContent, ViewState};
 use crate::theme::MermaidTheme;
 
@@ -47,6 +49,136 @@ fn plan_commit(code: String, version: Option<u64>, seen: &mut Option<SeenText>) 
     } else {
         Commit::unchanged_text(code, None, false)
     }
+}
+
+/// Everything one render needs: what to draw, for which request, and where to report.
+struct RenderJob {
+    seq: u64,
+    commit: Commit,
+    options: RenderOptions,
+    state: Stored<ViewState>,
+    rendered: Signal<ViewContent>,
+    request: Stored<Seq>,
+}
+
+/// The render a view is waiting for, kept so the next request can stop it.
+struct PendingRender {
+    control: OperationControl,
+    task: Spawned<()>,
+}
+
+/// The render options a prop update asks for, with `theme = "auto"` resolved against the host's
+/// current appearance.
+///
+/// Reads props and `dark()` on purpose: called from an effect, every read subscribes that
+/// effect to the value, so a theme switch re-renders exactly like a text change does.
+fn view_options(props: &MermaidViewProps) -> RenderOptions {
+    let requested = MermaidTheme::from_str_lossy(&props.theme.get());
+    let theme = if requested == MermaidTheme::Auto {
+        let is_dark = dark();
+        let light = MermaidTheme::from_name(&props.light_theme.get())
+            .filter(|t| *t != MermaidTheme::Auto)
+            .unwrap_or(MermaidTheme::TokyoNightLight);
+        let dark_t = MermaidTheme::from_name(&props.dark_theme.get())
+            .filter(|t| *t != MermaidTheme::Auto)
+            .unwrap_or(MermaidTheme::TokyoNight);
+        requested.resolve_with(is_dark, light, dark_t)
+    } else {
+        requested
+    };
+    RenderOptions::with_theme(theme)
+        .transparent(props.transparent.get())
+        .with_overrides(RenderOptionOverrides {
+            bg: props.bg.get(),
+            fg: props.fg.get(),
+            line: props.line.get(),
+            accent: props.accent.get(),
+            muted: props.muted.get(),
+            surface: props.surface.get(),
+            border: props.border.get(),
+            font: props.font.get(),
+            padding: props.padding.get(),
+            node_spacing: props.node_spacing.get(),
+            layer_spacing: props.layer_spacing.get(),
+            custom_css: props.custom_css.get(),
+            stroke_width: props.stroke_width.get(),
+            border_radius: props.border_radius.get(),
+            font_size: props.font_size.get(),
+        })
+}
+
+/// Records a finished render, unless a newer request has taken over.
+///
+/// The check is the whole point: a slow render that finishes after the text moved on must not
+/// put its diagram back on screen. Nothing else is written, and the state machine keeps the
+/// diagram that belongs to the block the host is showing.
+fn deliver(
+    seq: u64,
+    commit: &Commit,
+    result: Result<Arc<RenderedDiagram>, engine::RenderError>,
+    state: Stored<ViewState>,
+    rendered: Signal<ViewContent>,
+    request: Stored<Seq>,
+) {
+    if !request.with(|request| request.is_current(seq)) {
+        return;
+    }
+    rendered.set(state.with(|state| state.content(commit, result)));
+}
+
+/// Starts the render for `job` and returns what is needed to stop it.
+///
+/// On a platform with threads the work moves to the runtime's blocking pool, one gate slot at a
+/// time, and the result is committed back on the engine thread. Without threads (the web) the
+/// render runs inline: there is nothing to block, and the deadline in the control still applies.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
+    let RenderJob {
+        seq,
+        commit,
+        options,
+        state,
+        rendered,
+        request,
+    } = job;
+    let control = engine::control(&options);
+    let worker = control.clone();
+    let worker_options = options.clone();
+    let code = commit.code.clone();
+    let task = spawn(async move {
+        let joined = blocking(move || {
+            let Some(_slot) = render_task::gate().acquire(|| worker.is_cancelled()) else {
+                return Err(engine::RenderError::Engine(
+                    "render cancelled: abandoned while waiting for a render slot".to_owned(),
+                ));
+            };
+            engine::render_mermaid_shared_controlled(&code, &worker_options, &worker)
+        })
+        .await;
+        let result = joined.unwrap_or_else(|_| {
+            Err(engine::RenderError::Engine(
+                "the render thread stopped without an answer".to_owned(),
+            ))
+        });
+        deliver(seq, &commit, result, state, rendered, request);
+    });
+    (task, control)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
+    let RenderJob {
+        seq,
+        commit,
+        options,
+        state,
+        rendered,
+        request,
+    } = job;
+    let control = engine::control(&options);
+    let result = engine::render_mermaid_shared_controlled(&commit.code, &options, &control);
+    deliver(seq, &commit, result, state, rendered, request);
+    (spawn(async {}), control)
 }
 
 /// Props for [`MermaidView`], shared across Rust and TSX callers.
@@ -187,49 +319,69 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         stats_text.set(commit_stats.get());
     };
 
-    let rendered = computed(move || {
+    // What the view draws. A diagram already in the cache is shown on the first frame, so
+    // scrolling back through a transcript never flashes an empty box for a diagram that is
+    // one lookup away.
+    let initial_commit = committed.get();
+    let rendered = signal(state.with(|state| {
+        match cached_mermaid(&initial_commit.code, &view_options(&props)) {
+            Ok(Some(diagram)) => state.content(&initial_commit, Ok(diagram)),
+            _ => state.begin(&initial_commit),
+        }
+    }));
+
+    // The request the view is on, so a render that finishes late cannot overwrite a newer
+    // one; and the render in flight, so a newer request (or an unmount) can stop it.
+    let request = stored(Seq::default());
+    let pending_render = stored(None::<PendingRender>);
+
+    // Rendering is the expensive part of a Mermaid view: parsing, layout and SVG generation all
+    // happen here. The cache answers most updates synchronously (that is what streaming and
+    // scrolling mostly do); a miss goes to the blocking pool under a cancellable control, and
+    // the reactive thread stays free while it runs.
+    let option_props = props.clone();
+    effect(move || {
         let commit = committed.get();
-        let source = commit.code.as_str();
-        let streaming = commit.streaming;
-        let requested = MermaidTheme::from_str_lossy(&props.theme.get());
-        let theme = if requested == MermaidTheme::Auto {
-            let is_dark = dark();
-            let light = MermaidTheme::from_name(&props.light_theme.get())
-                .filter(|t| *t != MermaidTheme::Auto)
-                .unwrap_or(MermaidTheme::TokyoNightLight);
-            let dark_t = MermaidTheme::from_name(&props.dark_theme.get())
-                .filter(|t| *t != MermaidTheme::Auto)
-                .unwrap_or(MermaidTheme::TokyoNight);
-            requested.resolve_with(is_dark, light, dark_t)
-        } else {
-            requested
-        };
-        let options = RenderOptions::with_theme(theme)
-            .transparent(props.transparent.get())
-            .with_overrides(RenderOptionOverrides {
-                bg: props.bg.get(),
-                fg: props.fg.get(),
-                line: props.line.get(),
-                accent: props.accent.get(),
-                muted: props.muted.get(),
-                surface: props.surface.get(),
-                border: props.border.get(),
-                font: props.font.get(),
-                padding: props.padding.get(),
-                node_spacing: props.node_spacing.get(),
-                layer_spacing: props.layer_spacing.get(),
-                custom_css: props.custom_css.get(),
-                stroke_width: props.stroke_width.get(),
-                border_radius: props.border_radius.get(),
-                font_size: props.font_size.get(),
-            });
-        let result = render_mermaid_shared(source, &options);
-        state.with(|state| state.content(&commit, result))
+        let options = view_options(&option_props);
+
+        // A newer request supersedes the one in flight: stop it at Merman's next checkpoint
+        // rather than letting it finish into a result nobody wants.
+        pending_render.with(|slot| {
+            if let Some(pending) = slot.take() {
+                pending.control.cancel();
+                pending.task.cancel();
+            }
+        });
+
+        // Fill the gap while the render runs: a new block shows nothing, the same block keeps
+        // the diagram it already has.
+        rendered.set(state.with(|state| state.begin(&commit)));
+
+        match cached_mermaid(&commit.code, &options) {
+            Ok(Some(diagram)) => {
+                rendered.set(state.with(|state| state.content(&commit, Ok(diagram))));
+            }
+            Err(error) => {
+                rendered.set(state.with(|state| state.content(&commit, Err(error))));
+            }
+            Ok(None) => {
+                let job = RenderJob {
+                    seq: request.with(Seq::claim),
+                    commit,
+                    options,
+                    state,
+                    rendered,
+                    request,
+                };
+                let (task, control) = start_render(job);
+                pending_render.with(|slot| *slot = Some(PendingRender { control, task }));
+            }
+        }
     });
 
-    // While streaming, bursts of `code` changes collapse into one render. Everything the
-    // timer needs lives in signals: a cancelled timeout never writes, and a render is always
-    // synchronous with the text it shows, so no result can arrive out of order.
+    // While streaming, bursts of `code` changes collapse into one commit. Everything the timer
+    // needs lives in signals, and a cancelled timeout never writes: only the newest text ever
+    // reaches `committed`, which is what the render effect above reads.
     effect(move || {
         let code = props.code.get();
         let streaming = props.streaming.get();

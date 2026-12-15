@@ -55,8 +55,9 @@
 //! [`layout`] (fit-to-width sizing), [`preprocess`] (source detection and entity decoding),
 //! [`theme`] and [`mod@svg`] (palettes and SVG post-processing), [`ascii`] (terminal
 //! rendering, including its diagonal-routing checks), [`xychart`] (the native XY chart
-//! pipeline), [`options`] (every render setting) and the `component` module with the `nsh`
-//! feature (the NSH view).
+//! pipeline), [`options`] (every render setting), [`render_task`] (request sequencing and the
+//! gate background renders pass through) and the `component` module with the `nsh` feature
+//! (the NSH view).
 //!
 //! Every entry point shows up as a re-export below; the modules explain them in depth.
 
@@ -71,6 +72,7 @@ pub mod options;
 #[cfg(feature = "png")]
 pub mod png;
 pub mod preprocess;
+pub mod render_task;
 pub mod stream;
 pub mod svg;
 pub mod theme;
@@ -102,6 +104,7 @@ pub use options::{
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError, PngOptions};
 pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
+pub use render_task::{MAX_CONCURRENT_RENDERS, RenderGate, RenderPermit, Seq};
 pub use stream::{Commit, ViewContent, ViewState};
 pub use svg::SvgStyleOptions;
 pub use theme::{

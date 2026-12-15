@@ -10,12 +10,18 @@
 - **可取消渲染**：`render_mermaid_uncached_controlled()` 公开接收 `OperationControl`，配合 `render_mermaid_uncached()` 让调用方自行取消或计时；`OperationControl` 一并从 crate 根导出。
 - **内存感知缓存**：LRU 在 64 条之外再受 16 MiB 载荷预算约束（源码 + SVG + Data URI 估算）。超过总预算 1/4 的单张大图不入缓存，避免一张图挤掉整段会话历史；新增 `CACHE_MAX_BYTES` 与 `render_cache_bytes()`。
 - **零拷贝命中**：`render_mermaid_shared()` / `cached_mermaid()` 返回 `Arc<RenderedDiagram>`，命中缓存时不再深拷贝 SVG 与 Base64 字符串。
+- **异步渲染**：`MermaidView` 不再在响应式更新里同步渲染。缓存命中仍在当帧完成（滚动历史消息不闪占位符），未命中则交给 `nsh_core::blocking` 的阻塞线程池，结果回到引擎线程再提交；解析、布局、SVG 生成都不再占用 UI 更新。
+- **取消与防乱序**：新请求或新文本到达时取消上一个 `OperationControl`，Merman 在下一个检查点退出；`render_task::Seq` 给每次请求编号，只有最新编号的回包会写入视图，慢渲染不会把旧图盖回屏幕。
+- **渲染并发闸门**：`render_task::RenderGate`（`MAX_CONCURRENT_RENDERS = 2`），一次滚动里挂载的多张图排队而不是同时布局；排队中的渲染被取消后立即离开队列，不占槽位。
+- **流式占位策略**：新增 `ViewState::begin()`——新块在自己的图算好之前显示占位符，同一块继续显示已有图，避免切块时闪上一张图。
+- **真实引擎测试**：`nsh-testing` / `nsh-engine` 作为 dev-dependency，`tests/view_headless_test.rs` 在无窗口引擎上挂载 `MermaidView`，断言后台渲染会自行提交、第二次提交换成新图、解析失败显示错误而不是空帧。
 
 ### 变更
 
 - `ViewContent::Diagram` 与 `ViewState` 持有 `Arc<RenderedDiagram>`，`ViewState::content()` 接收 `Result<Arc<RenderedDiagram>, RenderError>`；直接构造 `ViewContent::Diagram(diagram)` 的调用方需要补 `Arc::new(...)`，`render_mermaid()` 仍返回 `RenderedDiagram`。
 - `RenderOptions` 新增 `limits` 字段：逐字段构造结构体字面量的调用方需要补 `limits: RenderLimits::default()` 或使用 `..Default::default()`。
 - CI 增加 macOS 与 Windows 矩阵：全 feature 全 target 编译，另跑默认 feature 与纯无头 feature 的测试。
+- `tests/view_headless_test.rs` 只在 `nsh` feature 下编译，`--no-default-features` 时不参与。
 
 ### 修复
 
