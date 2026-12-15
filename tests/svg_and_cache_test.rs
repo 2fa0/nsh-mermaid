@@ -147,13 +147,20 @@ fn base64_matches_rfc_4648_test_vectors_and_utf8_svg() {
     assert!(uri.len() > "data:image/svg+xml;base64,".len());
 }
 
-/// Both cache tests below mutate the process-global render cache, so they must
-/// not run concurrently (default `cargo test` threads would clear each other).
+/// The render cache is process-global: a test that renders into it sees whatever a parallel
+/// test cleared or inserted, and the counting tests below assert on its exact length. Every
+/// test that uses the cached entry points takes this lock.
 static CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[test]
 fn cache_separates_every_render_option_and_evicts_at_capacity() {
-    let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = cache_test_lock();
     legacy_engine::clear_render_cache();
     assert_eq!(render_cache_len(), 0);
 
@@ -196,7 +203,7 @@ fn cache_separates_every_render_option_and_evicts_at_capacity() {
 
 #[test]
 fn cache_separates_an_unset_padding_from_an_explicit_zero_for_native_charts() {
-    let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = cache_test_lock();
     legacy_engine::clear_render_cache();
 
     // A classic theme carries no palette, so `effective_padding` resolves `None` to 0 for the
@@ -234,7 +241,7 @@ fn cache_separates_an_unset_padding_from_an_explicit_zero_for_native_charts() {
 #[test]
 fn cache_separates_light_and_dark_resolved_themes_and_shares_headless_auto_with_tokyo_night_light()
 {
-    let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = cache_test_lock();
     legacy_engine::clear_render_cache();
     assert_eq!(render_cache_len(), 0);
 
@@ -267,6 +274,7 @@ fn cache_separates_light_and_dark_resolved_themes_and_shares_headless_auto_with_
 
 #[test]
 fn returns_typed_errors_for_empty_and_whitespace_inputs() {
+    let _guard = cache_test_lock();
     assert_eq!(
         legacy_engine::render_mermaid_svg("", legacy_engine::MermaidTheme::Default).unwrap_err(),
         legacy_engine::RenderError::EmptySource
@@ -312,6 +320,7 @@ fn opaque_canvas_uses_css_colors_and_falls_back_for_source_presets() {
 /// them, and a hit from the wrong mode would hand back the wrong SVG.
 #[test]
 fn mode_switches_do_not_share_cache_entries() {
+    let _guard = cache_test_lock();
     nsh_mermaid::clear_render_cache();
     let source = "xychart-beta\n  x-axis [a, b]\n  bar [1, 2]";
     let base = RenderOptions::with_theme(MermaidTheme::TokyoNight);
