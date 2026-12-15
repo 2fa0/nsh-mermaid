@@ -1,7 +1,7 @@
 //! Thin, readable Mermaid rendering pipeline backed by Merman:
 //! `cache lookup -> source parsing with theme defaults -> merman SVG -> canvas polish -> style overrides -> base64 data URI`.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use svgtypes::Color;
 
@@ -61,20 +61,51 @@ pub fn render_mermaid(
     source: &str,
     options: &RenderOptions,
 ) -> Result<RenderedDiagram, RenderError> {
+    Ok((*render_mermaid_shared(source, options)?).clone())
+}
+
+/// [`render_mermaid`], handing back the cache's own handle.
+///
+/// A hit copies no SVG, no base64 URI and no source: the returned [`Arc`] points at the entry.
+/// Callers that keep a diagram around (a view, a worker) should hold this instead of the
+/// owned [`RenderedDiagram`].
+pub fn render_mermaid_shared(
+    source: &str,
+    options: &RenderOptions,
+) -> Result<Arc<RenderedDiagram>, RenderError> {
+    if let Some(hit) = cached_mermaid(source, options)? {
+        return Ok(hit);
+    }
+    let trimmed = source.trim();
+    let rendered = Arc::new(render_mermaid_uncached_controlled(
+        trimmed,
+        options,
+        &control(options),
+    )?);
+    Ok(cache::insert(trimmed, options, rendered))
+}
+
+/// The cached diagram for this request after the same admission a fresh render gets, or `None`.
+///
+/// This is the synchronous fast path a view uses before it schedules any background work: a
+/// diagram already rendered for this source and style must appear in the same frame, not one
+/// task later.
+pub fn cached_mermaid(
+    source: &str,
+    options: &RenderOptions,
+) -> Result<Option<Arc<RenderedDiagram>>, RenderError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err(RenderError::EmptySource);
     }
     check_source_size(trimmed, &options.limits)?;
-
-    if let Some(hit) = cache::get(trimmed, options) {
-        check_svg_size(&hit.svg, &options.limits)?;
-        return Ok(hit);
+    match cache::get(trimmed, options) {
+        Some(hit) => {
+            check_svg_size(&hit.svg, &options.limits)?;
+            Ok(Some(hit))
+        }
+        None => Ok(None),
     }
-
-    let rendered = render_mermaid_uncached_controlled(trimmed, options, &control(options))?;
-    cache::insert(trimmed, options, rendered.clone());
-    Ok(rendered)
 }
 
 /// Renders Mermaid source to SVG using full [`RenderOptions`] without consulting or populating the cache.

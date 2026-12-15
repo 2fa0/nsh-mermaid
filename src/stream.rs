@@ -5,6 +5,8 @@
 //! an error over the last valid diagram. [`ViewState`] keeps the last success per block and
 //! decides what to show; the component only draws the result.
 
+use std::sync::Arc;
+
 use crate::engine::RenderedDiagram;
 use crate::error::RenderError;
 
@@ -73,7 +75,10 @@ impl Commit {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewContent {
     /// A diagram to show: the current one, or the last valid one while streaming.
-    Diagram(RenderedDiagram),
+    ///
+    /// Shared, not owned: the render cache holds the same handle, so showing a cached diagram
+    /// copies no SVG and no base64 URI.
+    Diagram(Arc<RenderedDiagram>),
     /// Streaming, nothing valid yet: keep the layout quiet instead of showing an error.
     Placeholder,
     /// Not streaming: the source failed and there is no reason to hide it.
@@ -84,7 +89,7 @@ pub enum ViewContent {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ViewState {
     stream_id: Option<String>,
-    last_ok: Option<RenderedDiagram>,
+    last_ok: Option<Arc<RenderedDiagram>>,
     /// A block arrived before its own text did. While set, nothing is drawn or retained: the
     /// text on hand still belongs to the previous block, and re-rendering it (a theme change,
     /// say) must not file it under the new one either.
@@ -107,7 +112,7 @@ impl ViewState {
     }
 
     /// The last valid diagram, if the current block has produced one.
-    pub fn last_ok(&self) -> Option<&RenderedDiagram> {
+    pub fn last_ok(&self) -> Option<&Arc<RenderedDiagram>> {
         self.last_ok.as_ref()
     }
 
@@ -127,7 +132,7 @@ impl ViewState {
     pub fn content(
         &mut self,
         commit: &Commit,
-        result: Result<RenderedDiagram, RenderError>,
+        result: Result<Arc<RenderedDiagram>, RenderError>,
     ) -> ViewContent {
         let block_changed = self.stream_id.as_deref() != commit.stream_id.as_deref();
         if block_changed {
@@ -161,24 +166,24 @@ impl ViewState {
 mod tests {
     use super::*;
 
-    fn diagram(width: f32) -> RenderedDiagram {
-        RenderedDiagram {
+    fn diagram(width: f32) -> Arc<RenderedDiagram> {
+        Arc::new(RenderedDiagram {
             svg: format!("<svg width=\"{width}\"/>"),
             data_uri: format!("data:image/svg+xml;base64,{width}"),
             width,
             height: width / 2.0,
-        }
+        })
     }
 
     fn commit(code: &str, stream_id: Option<&str>, streaming: bool) -> Commit {
         Commit::new(code, stream_id.map(str::to_owned), streaming)
     }
 
-    fn render(width: f32) -> Result<RenderedDiagram, RenderError> {
+    fn render(width: f32) -> Result<Arc<RenderedDiagram>, RenderError> {
         Ok(diagram(width))
     }
 
-    fn parse_error() -> Result<RenderedDiagram, RenderError> {
+    fn parse_error() -> Result<Arc<RenderedDiagram>, RenderError> {
         Err(RenderError::Engine("unclosed bracket".into()))
     }
 

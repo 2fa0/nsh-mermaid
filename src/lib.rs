@@ -83,12 +83,15 @@ pub use ascii::{
     AsciiRenderOptions, AsciiTheme, ColorMode, detect_color_mode, diagram_colors_to_ascii_theme,
     render_mermaid_ascii,
 };
-pub use cache::{CACHE_CAPACITY, clear_render_cache, render_cache_len};
+pub use cache::{
+    CACHE_CAPACITY, CACHE_MAX_BYTES, clear_render_cache, render_cache_bytes, render_cache_len,
+};
 pub use debounce::{Coalescer, DEFAULT_MAX_WAIT_MS, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 pub use diagnostic::{Diagnostic, diagnose};
 pub use engine::{
-    OperationControl, RenderedDiagram, render_mermaid, render_mermaid_svg,
-    render_mermaid_svg_uncached, render_mermaid_uncached, render_mermaid_uncached_controlled,
+    OperationControl, RenderedDiagram, cached_mermaid, render_mermaid, render_mermaid_shared,
+    render_mermaid_svg, render_mermaid_svg_uncached, render_mermaid_uncached,
+    render_mermaid_uncached_controlled,
 };
 pub use error::RenderError;
 pub use layout::{DisplayBounds, SizeError, display_size};

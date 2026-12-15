@@ -360,6 +360,7 @@ let custom = render_mermaid(
 - With a theme file, call `from_shiki_theme_json(&json)`: JSONC comments and trailing commas are accepted, `scope` may be a comma string or an array, and 8-digit alpha colors are composited over `bg`.
 - XY chart switches: `interactive(true)` for hover tooltips, `color_mode(SvgColorMode::CssVars)` for CSS variables, `xychart_native(false)` for Merman's chart renderer.
 - Resource budget: every render caps the source at 128 KiB, the SVG at 4 MiB and the whole operation at 2 seconds. `RenderOptions::limits(RenderLimits::unlimited())` removes them all; `.max_source_bytes(..)` / `.max_svg_bytes(..)` / `.timeout(..)` adjust one. An over-limit render returns `RenderError::TooLarge`; a timed-out or cancelled one returns `RenderError::Engine` starting with `render cancelled`. A cache hit obeys the same output ceiling.
+- A two-sided cache: at most 64 entries and about 16 MiB of payload. `render_mermaid_shared()` / `cached_mermaid()` return `Arc<RenderedDiagram>`, so a hit copies neither the SVG nor its base64 twin; `render_cache_bytes()` reports the current estimate.
 
 ### 4. Terminal ASCII / Unicode Rendering
 

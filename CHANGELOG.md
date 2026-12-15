@@ -1,6 +1,25 @@
 # 变更记录
 
-语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。
+语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。
+
+## 0.5.0 — 未发布
+
+### 新增
+
+- **资源预算**：`RenderOptions` 新增 `limits`（`RenderLimits`），默认限制源码 128 KiB、产物 SVG 4 MiB、整次渲染 2 秒。源码上限在任何解析和缓存查询之前生效，SVG 上限在 Base64 编码之前生效，时间上限通过 `OperationControl::with_deadline` 交给 Merman 在自身检查点观察；超限返回 `RenderError::TooLarge`，超时或取消返回以 `render cancelled` 开头的 `RenderError::Engine`。缓存命中同样受产物上限约束；`RenderLimits::unlimited()` 供离线批处理放开全部预算。
+- **可取消渲染**：`render_mermaid_uncached_controlled()` 公开接收 `OperationControl`，配合 `render_mermaid_uncached()` 让调用方自行取消或计时；`OperationControl` 一并从 crate 根导出。
+- **内存感知缓存**：LRU 在 64 条之外再受 16 MiB 载荷预算约束（源码 + SVG + Data URI 估算）。超过总预算 1/4 的单张大图不入缓存，避免一张图挤掉整段会话历史；新增 `CACHE_MAX_BYTES` 与 `render_cache_bytes()`。
+- **零拷贝命中**：`render_mermaid_shared()` / `cached_mermaid()` 返回 `Arc<RenderedDiagram>`，命中缓存时不再深拷贝 SVG 与 Base64 字符串。
+
+### 变更
+
+- `ViewContent::Diagram` 与 `ViewState` 持有 `Arc<RenderedDiagram>`，`ViewState::content()` 接收 `Result<Arc<RenderedDiagram>, RenderError>`；直接构造 `ViewContent::Diagram(diagram)` 的调用方需要补 `Arc::new(...)`，`render_mermaid()` 仍返回 `RenderedDiagram`。
+- `RenderOptions` 新增 `limits` 字段：逐字段构造结构体字面量的调用方需要补 `limits: RenderLimits::default()` 或使用 `..Default::default()`。
+- CI 增加 macOS 与 Windows 矩阵：全 feature 全 target 编译，另跑默认 feature 与纯无头 feature 的测试。
+
+### 修复
+
+- `docs/quickstart-rust.md` 的依赖示例从 `0.3.0` 换到 `0.4.0`，并去掉“PNG 要等发布”的过时说明。
 
 ## 0.4.0 — 未发布
 

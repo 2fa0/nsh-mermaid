@@ -3,7 +3,7 @@ use std::time::Instant;
 use nsh_core::prelude::*;
 
 use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
-use crate::engine::render_mermaid;
+use crate::engine::render_mermaid_shared;
 use crate::layout::{DisplayBounds, display_size};
 use crate::options::{RenderOptionOverrides, RenderOptions};
 use crate::stream::{Commit, ViewContent, ViewState};
@@ -223,7 +223,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                 border_radius: props.border_radius.get(),
                 font_size: props.font_size.get(),
             });
-        let result = render_mermaid(source, &options);
+        let result = render_mermaid_shared(source, &options);
         state.with(|state| state.content(&commit, result))
     });
 
@@ -315,7 +315,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                     .get()
                     .unwrap_or_else(|| "Mermaid diagram".to_string());
 
-                image(diagram.data_uri)
+                image(diagram.data_uri.clone())
                     .w(px(w))
                     .h(px(h))
                     .label(label)
@@ -355,13 +355,13 @@ mod tests {
     use crate::engine::RenderedDiagram;
     use crate::stream::{ViewContent, ViewState};
 
-    fn diagram(width: f32) -> RenderedDiagram {
-        RenderedDiagram {
+    fn diagram(width: f32) -> std::sync::Arc<RenderedDiagram> {
+        std::sync::Arc::new(RenderedDiagram {
             svg: format!("<svg width=\"{width}\"/>"),
             data_uri: format!("data:image/svg+xml;base64,{width}"),
             width,
             height: width / 2.0,
-        }
+        })
     }
 
     /// One prop update, the way the effect sees it.
