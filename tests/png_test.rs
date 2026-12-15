@@ -136,3 +136,161 @@ fn chinese_glyphs_are_actually_drawn() {
         "different characters must draw differently ({differing} pixels)"
     );
 }
+
+/// The native XY chart has to survive the same rasterizer the host uses: opaque, with real
+/// ink and the series colors present in the pixels.
+#[test]
+fn a_native_xy_chart_rasterizes_with_its_series_colors() {
+    let source = "xychart-beta\n  title \"Revenue\"\n  x-axis [Q1, Q2, Q3]\n  y-axis 0 --> 100\n  bar [30, 60, 90]\n  line [45, 55, 95]";
+    let diagram = render(source, false);
+    assert!(
+        diagram.svg.contains("data-xychart-colors"),
+        "{}",
+        diagram.svg
+    );
+
+    for scale in [1.0, 2.0] {
+        let png = diagram.to_png(scale).expect("native XY chart rasterizes");
+        let decoded = decode(&png);
+        assert_eq!(decoded.width, (diagram.width * scale).ceil() as u32);
+        assert_eq!(decoded.pixel(0, 0)[3], 255, "the canvas is opaque");
+
+        let mut distinct = std::collections::HashSet::new();
+        for y in 0..decoded.height {
+            for x in 0..decoded.width {
+                distinct.insert(decoded.pixel(x, y));
+            }
+        }
+        assert!(
+            distinct.len() > 16,
+            "the chart drew almost nothing: {distinct:?}"
+        );
+    }
+}
+
+/// CJK labels go through `<text>`, so a native chart with Chinese labels keeps them as ink
+/// instead of dropping the labels a browser-only path would.
+#[test]
+fn a_native_xy_chart_keeps_cjk_labels() {
+    let source = "xychart-beta\n  title \"月度活跃\"\n  x-axis [一月, 二月]\n  y-axis \"万人\" 0 --> 50\n  bar [12, 41]";
+    let diagram = render(source, false);
+    assert!(diagram.svg.contains("月度活跃"));
+    assert!(diagram.svg.contains("一月"));
+    let png = diagram.to_png(1.0).expect("PNG is produced");
+    assert!(!decode(&png).rgba.is_empty());
+}
+
+/// `resvg` cannot resolve CSS variables, so the PNG path refuses them rather than drawing a
+/// diagram with missing fills.
+#[test]
+fn png_export_refuses_css_variable_output() {
+    let options = RenderOptions::with_theme(MermaidTheme::TokyoNight)
+        .color_mode(nsh_mermaid::SvgColorMode::CssVars);
+    let diagram = render_mermaid_uncached("xychart-beta\n  x-axis [a, b]\n  bar [1, 2]", &options)
+        .expect("diagram renders");
+    assert!(diagram.svg.contains("var(--"));
+    assert_eq!(diagram.to_png(1.0).unwrap_err(), PngError::CssVariables);
+}
+
+/// Interactive tooltips are hidden by a presentation attribute, not only by CSS: a rasterizer
+/// that ignores `<style>` would otherwise bake every tooltip onto the chart.
+#[test]
+fn interactive_tooltips_do_not_leak_into_a_png() {
+    let options = RenderOptions::with_theme(MermaidTheme::TokyoNight).interactive(true);
+    let diagram = render_mermaid_uncached(
+        "xychart-beta\n  x-axis [a, b]\n  y-axis 0 --> 10\n  bar [4, 8]",
+        &options,
+    )
+    .expect("interactive chart renders");
+    let tooltip_elements = diagram.svg.matches("class=\"xychart-tip").count();
+    assert!(tooltip_elements > 0);
+    assert_eq!(
+        tooltip_elements,
+        diagram.svg.matches("opacity=\"0\"").count(),
+        "every tooltip element must stay hidden when CSS is ignored: {}",
+        diagram.svg
+    );
+    let png = diagram
+        .to_png(1.0)
+        .expect("interactive SVG still rasterizes");
+    assert!(!decode(&png).rgba.is_empty());
+}
+
+/// §5 of the second review: a single-point series next to a long one kept only its `M` command,
+/// so nothing was drawn. Its marker must survive into the raster too.
+#[test]
+fn a_single_point_series_leaves_a_marker_in_the_png() {
+    // Different first values keep the two series apart, so sampling one cannot pass by accident
+    // because the other series happens to be there.
+    let source = "xychart-beta\n  line [2]\n  line [1,2,3,4,5,6,7,8,9,10,11,12,13]";
+    let diagram = render(source, false);
+    // The dot grid also emits `<circle>`, with r="1.5"; a data marker is r="5" and carries its
+    // value. Picking the first circle sampled graph paper and proved nothing.
+    let marker = diagram
+        .svg
+        .split("<circle ")
+        .find(|chunk| chunk.contains("r=\"5\"") && chunk.contains("data-value="))
+        .expect("the lone point keeps a data marker");
+    let marker = marker.split('>').next().unwrap_or_default();
+    assert!(
+        marker.contains(r#"data-value="2""#),
+        "the marker belongs to the single-point series: {marker}"
+    );
+    let attribute = |name: &str| -> f32 {
+        marker
+            .split_once(&format!("{name}=\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(value, _)| value.parse().expect("numeric attribute"))
+            .unwrap_or_else(|| panic!("{name} on {marker}"))
+    };
+    let cx = attribute("cx");
+    let cy = attribute("cy");
+
+    // The padded viewBox tells us where chart-local (0,0) landed in the raster.
+    let viewbox = diagram
+        .svg
+        .split_once("viewBox=\"")
+        .map(|(_, rest)| rest.split('"').next().unwrap_or_default())
+        .expect("a viewBox");
+    let min: Vec<f32> = viewbox
+        .split_whitespace()
+        .take(2)
+        .map(|value| value.parse().expect("numeric viewBox"))
+        .collect();
+    assert_eq!(min.len(), 2);
+
+    let decoded = decode(&diagram.to_png(1.0).expect("PNG is produced"));
+    let x = (cx - min[0]).round() as u32;
+    let y = (cy - min[1]).round() as u32;
+    let marker = decoded.pixel(x, y);
+    let backdrop = decoded.pixel(decoded.width - 3, 2);
+    assert!(
+        marker != backdrop,
+        "the marker must be painted at ({x},{y}): {marker:?} vs backdrop {backdrop:?}"
+    );
+}
+
+/// A larger font size must still rasterize: the layout reserves the space it asks for.
+#[test]
+fn a_native_xy_chart_at_a_large_font_size_still_rasterizes() {
+    let options = RenderOptions::with_theme(MermaidTheme::ZincLight).font_size(42.0);
+    let diagram = render_mermaid_uncached(
+        "xychart-beta\n  title \"月度活跃\"\n  x-axis [\"一月\", \"二月\"]\n  y-axis \"万人\" 0 --> 50\n  bar [12, 41]",
+        &options,
+    )
+    .expect("large-font chart renders");
+    assert!(diagram.svg.contains("font-size=\"42\""));
+    let png = diagram.to_png(1.0).expect("large-font chart rasterizes");
+    assert!(!decode(&png).rgba.is_empty());
+}
+
+#[test]
+fn resolved_diagram_with_css_text_in_labels_still_exports_png() {
+    let source = "flowchart LR\n  A[\"var(--bg)\"] --> B[\"color-mix(in srgb, red, blue)\"]";
+    let diagram = render(source, false);
+    assert!(diagram.svg.contains("var(--bg)"));
+    let png = diagram
+        .to_png(1.0)
+        .expect("Resolved diagram with CSS text in labels must export PNG");
+    assert!(!decode(&png).rgba.is_empty());
+}

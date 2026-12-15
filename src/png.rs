@@ -57,6 +57,8 @@ pub enum PngError {
     Encode(String),
     /// A `--font-file` style extra font could not be read.
     FontFile { path: PathBuf, message: String },
+    /// The SVG uses CSS variables or `color-mix()`, which `resvg` does not resolve.
+    CssVariables,
 }
 
 impl fmt::Display for PngError {
@@ -78,6 +80,9 @@ impl fmt::Display for PngError {
             Self::FontFile { path, message } => {
                 write!(f, "cannot load font `{}`: {message}", path.display())
             }
+            Self::CssVariables => f.write_str(
+                "PNG export needs SvgColorMode::Resolved: resvg cannot resolve CSS variables or color-mix()",
+            ),
         }
     }
 }
@@ -204,6 +209,52 @@ fn requested_font_stacks(svg: &str) -> Vec<Vec<String>> {
     stacks
 }
 
+fn svg_uses_css_variables(svg: &str) -> bool {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+
+    let has_css_expr = |value: &str| value.contains("var(--") || value.contains("color-mix(");
+    let attr_has_css_vars = |tag: &quick_xml::events::BytesStart<'_>| {
+        tag.attributes().flatten().any(|attr| {
+            matches!(
+                attr.key.as_ref(),
+                "style" | "fill" | "stroke" | "stop-color" | "color"
+            ) && has_css_expr(attr.value.as_ref())
+        })
+    };
+
+    let mut reader = Reader::from_str(svg);
+    let mut style_depth: usize = 0;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(Event::Start(tag)) => {
+                if tag.local_name().as_ref().eq_ignore_ascii_case("style") {
+                    style_depth += 1;
+                }
+                if attr_has_css_vars(&tag) {
+                    return true;
+                }
+            }
+            Ok(Event::Empty(tag)) => {
+                if attr_has_css_vars(&tag) {
+                    return true;
+                }
+            }
+            Ok(Event::End(tag)) => {
+                if tag.local_name().as_ref().eq_ignore_ascii_case("style") {
+                    style_depth = style_depth.saturating_sub(1);
+                }
+            }
+            Ok(Event::Text(text)) if style_depth > 0 && has_css_expr(text.as_ref()) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+}
+
 fn target_size(width: f32, height: f32, scale: f32) -> Result<(u32, u32), PngError> {
     if !(width.is_finite() && height.is_finite()) || width <= 0.0 || height <= 0.0 {
         return Err(PngError::InvalidSize);
@@ -253,6 +304,12 @@ impl RenderedDiagram {
     /// [`Self::to_png`] with extra font files, for hosts whose system has no font for the
     /// diagram's labels.
     pub fn to_png_with(&self, scale: f32, options: &PngOptions) -> Result<Vec<u8>, PngError> {
+        // Fail loudly: resvg would ignore `var()` / `color-mix()` and silently emit a chart
+        // with missing fills instead of an error. Inspect only style blocks and attributes so
+        // literal label text like `var(--bg)` inside `<text>` never triggers a false positive.
+        if svg_uses_css_variables(&self.svg) {
+            return Err(PngError::CssVariables);
+        }
         let (width, height) = target_size(self.width, self.height, scale)?;
 
         // A resolver built from extra fonts lives for this call; without extras the cached
