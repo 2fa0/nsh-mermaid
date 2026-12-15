@@ -14,6 +14,8 @@
 - **取消与防乱序**：新请求或新文本到达时取消上一个 `OperationControl`，Merman 在下一个检查点退出；`render_task::Seq` 给每次请求编号，只有最新编号的回包会写入视图，慢渲染不会把旧图盖回屏幕。
 - **渲染并发闸门**：`render_task::RenderGate`（`MAX_CONCURRENT_RENDERS = 2`），一次滚动里挂载的多张图排队而不是同时布局；排队中的渲染被取消后立即离开队列，不占槽位。
 - **流式占位策略**：新增 `ViewState::begin()`——新块在自己的图算好之前显示占位符，同一块继续显示已有图，避免切块时闪上一张图。
+- **渲染回调**：`MermaidViewProps` 新增 `on_render` / `on_error`（TSX `onRender` / `onError`）。`onRender` 收到 `{ width, height }`，不再把整段 SVG 跨 QuickJS 桥序列化；`onError` 收到 `message` 与解析器给出的 `code` / `help` / `line` / `column`。两个回调都只在相应结果真的显示时触发：流式生成中的半截源码保留上一张图，不会报错。
+- **默认错误卡片带诊断**：没有传 `onError` 时，错误卡片从一行 `Mermaid render error: …` 升级为解析器消息 + 行列号 + 修复提示（`diagnose()` 只在失败路径调用一次）。
 - **真实引擎测试**：`nsh-testing` / `nsh-engine` 作为 dev-dependency，`tests/view_headless_test.rs` 在无窗口引擎上挂载 `MermaidView`，断言后台渲染会自行提交、第二次提交换成新图、解析失败显示错误而不是空帧。
 
 ### 变更

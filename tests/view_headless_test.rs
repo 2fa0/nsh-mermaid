@@ -118,7 +118,7 @@ fn new_text_replaces_the_diagram_and_the_new_one_wins() {
 }
 
 #[test]
-fn a_source_that_does_not_parse_reports_an_error_instead_of_an_empty_frame() {
+fn a_source_that_does_not_parse_reports_where_it_broke() {
     clear_render_cache();
     let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Broken>());
     let mut app = Headless::start(config).expect("the app starts");
@@ -130,6 +130,22 @@ fn a_source_that_does_not_parse_reports_an_error_instead_of_an_empty_frame() {
             .any(|text| text.contains("Mermaid render error"))
     })
     .expect("a failed render says so");
+
+    // The default card is the diagnostic, not just the display string: the parser's position
+    // and its hint are what makes an error actionable without opening the source.
+    let texts = app.screen().texts();
+    assert!(
+        texts.iter().any(|text| text.contains("(line 2, column 4)")),
+        "the card carries the position: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.contains("missing `]`")),
+        "the card carries the parser's hint: {texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|text| text.contains("placeholder")),
+        "an error outside streaming is shown, not hidden behind a placeholder"
+    );
     clear_render_cache();
 }
 

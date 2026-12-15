@@ -299,6 +299,21 @@ export function StreamingCard({
 export function NarrowCard() {
   return <MermaidDiagram code={chart} fit="contain" maxWidth={320} />;
 }
+
+// Read back what a render did. The default error card already carries the parser's line,
+// column and hint; these callbacks let the host draw its own card, offer a retry or copy the
+// source.
+export function DiagnosticCard({ code }: { code: string }) {
+  return (
+    <MermaidDiagram
+      code={code}
+      onRender={({ width, height }) => console.log("diagram", width, height)}
+      onError={({ message, line, column, help, code: parserCode }) =>
+        console.log("failed", parserCode, message, line, column, help)
+      }
+    />
+  );
+}
 ```
 
 ### 2. NSH Rust Component

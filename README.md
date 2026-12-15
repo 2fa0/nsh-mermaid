@@ -298,6 +298,20 @@ export function StreamingCard({
 export function NarrowCard() {
   return <MermaidDiagram code={chart} fit="contain" maxWidth={320} />;
 }
+
+// 取回渲染结果与失败原因：默认错误卡片已经带行列号和修复提示，
+// 这里让宿主自己决定怎么展示，或做复制源码、点击重试这类交互。
+export function DiagnosticCard({ code }: { code: string }) {
+  return (
+    <MermaidDiagram
+      code={code}
+      onRender={({ width, height }) => console.log("diagram", width, height)}
+      onError={({ message, line, column, help, code: parserCode }) =>
+        console.log("failed", parserCode, message, line, column, help)
+      }
+    />
+  );
+}
 ```
 
 ### 2. NSH Rust 组件

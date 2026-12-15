@@ -105,6 +105,8 @@ nsh-mermaid = { version = "0.4", default-features = false, features = ["fast", "
 
 0.4.0 把 `MermaidViewProps` 从 23 个字段扩到 31 个，新增 `fit` / `max_width` / `max_height` / `streaming` / `stream_id` / `stream_version` / `debounce_ms` / `show_stream_stats`。用 `mermaid_view()` builder 的调用方不用改；逐字段写结构体字面量的调用方需要补上 `..Default::default()`，中英文 README 的「从 0.3 升级到 0.4」一节有示例。
 
+0.5.0 把 `MermaidViewProps` 扩到 33 个字段：`on_render` / `on_error`（TSX `onRender` / `onError`）。属性是可选回调，不传就没有额外开销；`on_error` 只在视图真的显示错误时触发，流式生成中的半截源码不算错误。同一版里 `ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`，`ViewState::content()` 接收 `Result<Arc<RenderedDiagram>, RenderError>`，逐字段构造 `ViewContent::Diagram` 的调用方需要补 `Arc::new(...)`（`render_mermaid()` 的返回值不变）。
+
 ## 发现差异怎么办
 
 留最小复现：一段能跑的最短源码 + 期望画面 + 实际画面，在 [`tests/compatibility_test.rs`](../tests/compatibility_test.rs) 里加一行样例、一条 `ManualCheck` 和对应的断言。修不了就先在"已知差异"里写清楚，别让它只存在于某个 issue 的评论里。

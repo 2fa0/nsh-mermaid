@@ -1,10 +1,13 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use nsh_core::element::{Arg, JsHost, JsIn, JsKind, JsOwned, JsValue, PropError, TsTypes};
 use nsh_core::prelude::*;
+use nsh_core::{JsonValue, element::Callback};
 
 use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 use crate::engine::{self, OperationControl, RenderedDiagram, cached_mermaid};
+use crate::error::RenderError;
 use crate::layout::{DisplayBounds, display_size};
 use crate::options::{RenderOptionOverrides, RenderOptions};
 use crate::render_task::{self, Seq};
@@ -51,6 +54,162 @@ fn plan_commit(code: String, version: Option<u64>, seen: &mut Option<SeenText>) 
     }
 }
 
+/// The host's function for a render event, as a prop.
+///
+/// A prop crosses to JS and back, so a callback needs a type of its own: it is written
+/// `(event: { width: number; height: number }) => void` in TSX and refused when the host
+/// passes anything but a function. Two events have two payloads, so there are two of these.
+#[derive(Clone)]
+pub struct MermaidRenderReport {
+    callback: Callback<JsonValue>,
+}
+
+/// The host's function for a failed render, as a prop (TSX
+/// `(event: MermaidErrorEvent) => void`).
+#[derive(Clone)]
+pub struct MermaidErrorReport {
+    callback: Callback<JsonValue>,
+}
+
+/// A prop's value as a callback of one JSON argument.
+fn report_from_js(value: JsIn<'_>) -> Result<Callback<JsonValue>, PropError> {
+    match value.kind() {
+        JsKind::Function => <Callback<JsonValue> as Arg>::from_js(value),
+        _ => Err(value.expected("a function")),
+    }
+}
+
+/// Two reports are never equal: the functions cannot be compared, and treating them as
+/// different only re-renders when the host sets one again.
+impl PartialEq for MermaidRenderReport {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+
+impl PartialEq for MermaidErrorReport {
+    fn eq(&self, _: &Self) -> bool {
+        false
+    }
+}
+
+impl std::fmt::Debug for MermaidRenderReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MermaidRenderReport")
+    }
+}
+
+impl std::fmt::Debug for MermaidErrorReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MermaidErrorReport")
+    }
+}
+
+impl JsValue for MermaidRenderReport {
+    fn ts_type(_types: &mut TsTypes) -> String {
+        "(event: { width: number; height: number }) => void".into()
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        report_from_js(value).map(|callback| Self { callback })
+    }
+
+    /// A function stays the host's: it is not handed back.
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        Ok(JsOwned::new(host, host.undefined()))
+    }
+}
+
+impl JsValue for MermaidErrorReport {
+    fn ts_type(_types: &mut TsTypes) -> String {
+        "(event: { message: string; code?: string; help?: string; line?: number; column?: number }) => void"
+            .into()
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        report_from_js(value).map(|callback| Self { callback })
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        Ok(JsOwned::new(host, host.undefined()))
+    }
+}
+
+/// The host's callbacks for one commit, ready to report either outcome.
+#[derive(Clone, Default)]
+struct Reporter {
+    rendered: Option<MermaidRenderReport>,
+    failed: Option<MermaidErrorReport>,
+}
+
+impl Reporter {
+    fn from_props(props: &MermaidViewProps) -> Self {
+        Self {
+            rendered: props.on_render.get(),
+            failed: props.on_error.get(),
+        }
+    }
+
+    /// Reports a diagram the view now shows.
+    ///
+    /// The payload is the natural size, not the markup: a whole SVG serialized across the
+    /// bridge on every render costs more than it gives. A host that needs the markup reads it
+    /// with [`cached_mermaid`], which returns the same diagram without copying it.
+    fn rendered(&self, diagram: &RenderedDiagram) {
+        let Some(report) = &self.rendered else {
+            return;
+        };
+        report.callback.post(render_event(diagram));
+    }
+
+    /// Reports a failure the view is showing, with the parser's own diagnostic when it has
+    /// one. Only then: while streaming, a half-written source that does not parse keeps the
+    /// previous diagram and is not an error the host should show.
+    fn failed(&self, source: &str, error: &RenderError) {
+        let Some(report) = &self.failed else {
+            return;
+        };
+        report.callback.post(error_event(source, error));
+    }
+}
+
+/// The payload `on_render` reports: the size the view draws at, nothing else.
+fn render_event(diagram: &RenderedDiagram) -> JsonValue {
+    serde_json::json!({
+        "width": diagram.width,
+        "height": diagram.height,
+    })
+}
+
+/// The payload `on_error` reports: the render error, and the parser's own diagnostic when the
+/// failure came from parsing.
+///
+/// The keys are a contract with `tsx/index.tsx`'s `MermaidErrorEvent`; `diagnose` adds only
+/// the ones it has, so a host treats every field but `message` as optional.
+fn error_event(source: &str, error: &RenderError) -> JsonValue {
+    let mut event = serde_json::Map::new();
+    event.insert("message".to_owned(), JsonValue::String(error.to_string()));
+    if let Some(diagnostic) = crate::diagnostic::diagnose(source) {
+        event.insert(
+            "parserMessage".to_owned(),
+            JsonValue::String(diagnostic.message),
+        );
+        if let Some(code) = diagnostic.code {
+            event.insert("code".to_owned(), JsonValue::String(code));
+        }
+        if let Some(help) = diagnostic.help {
+            event.insert("help".to_owned(), JsonValue::String(help));
+        }
+        if let Some(line) = diagnostic.line {
+            event.insert("line".to_owned(), JsonValue::from(line));
+        }
+        if let Some(column) = diagnostic.column {
+            event.insert("column".to_owned(), JsonValue::from(column));
+        }
+    }
+    JsonValue::Object(event)
+}
+
 /// Everything one render needs: what to draw, for which request, and where to report.
 struct RenderJob {
     seq: u64,
@@ -59,6 +218,7 @@ struct RenderJob {
     state: Stored<ViewState>,
     rendered: Signal<ViewContent>,
     request: Stored<Seq>,
+    reporter: Reporter,
 }
 
 /// The render a view is waiting for, kept so the next request can stop it.
@@ -115,15 +275,33 @@ fn view_options(props: &MermaidViewProps) -> RenderOptions {
 fn deliver(
     seq: u64,
     commit: &Commit,
-    result: Result<Arc<RenderedDiagram>, engine::RenderError>,
+    result: Result<Arc<RenderedDiagram>, RenderError>,
     state: Stored<ViewState>,
     rendered: Signal<ViewContent>,
     request: Stored<Seq>,
+    reporter: &Reporter,
 ) {
     if !request.with(|request| request.is_current(seq)) {
         return;
     }
-    rendered.set(state.with(|state| state.content(commit, result)));
+    let content = state.with(|state| state.content(commit, result.clone()));
+    report(reporter, commit, &result, &content);
+    rendered.set(content);
+}
+
+/// Tells the host what the view now shows: a diagram it just rendered, or an error it is
+/// showing. A failure that left the previous diagram in place (streaming) is not reported.
+fn report(
+    reporter: &Reporter,
+    commit: &Commit,
+    result: &Result<Arc<RenderedDiagram>, RenderError>,
+    content: &ViewContent,
+) {
+    match content {
+        ViewContent::Diagram(diagram) if result.is_ok() => reporter.rendered(diagram),
+        ViewContent::Error(error) => reporter.failed(&commit.code, error),
+        _ => {}
+    }
 }
 
 /// Starts the render for `job` and returns what is needed to stop it.
@@ -140,6 +318,7 @@ fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
         state,
         rendered,
         request,
+        reporter,
     } = job;
     let control = engine::control(&options);
     let worker = control.clone();
@@ -160,7 +339,7 @@ fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
                 "the render thread stopped without an answer".to_owned(),
             ))
         });
-        deliver(seq, &commit, result, state, rendered, request);
+        deliver(seq, &commit, result, state, rendered, request, &reporter);
     });
     (task, control)
 }
@@ -174,10 +353,11 @@ fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
         state,
         rendered,
         request,
+        reporter,
     } = job;
     let control = engine::control(&options);
     let result = engine::render_mermaid_shared_controlled(&commit.code, &options, &control);
-    deliver(seq, &commit, result, state, rendered, request);
+    deliver(seq, &commit, result, state, rendered, request, &reporter);
     (spawn(async {}), control)
 }
 
@@ -275,6 +455,22 @@ pub struct MermaidViewProps {
     /// off by default.
     #[prop(default = false)]
     pub show_stream_stats: Prop<bool>,
+    /// Called with `{ width, height }` after the view draws a diagram it just rendered.
+    ///
+    /// The markup is not passed: it is in the render cache already, and serializing a whole
+    /// diagram across the bridge on every render costs more than it gives. A host that needs
+    /// it reads the same diagram with `cached_mermaid(code, options)`.
+    ///
+    /// TSX: `onRender?: (event: { width: number; height: number }) => void`.
+    pub on_render: Prop<Option<MermaidRenderReport>>,
+    /// Called when a render fails and the view is showing that error, with `message` and,
+    /// when the parser has one, `code` / `help` / `line` / `column`.
+    ///
+    /// Not called while `streaming`: a source that is still being written and does not parse
+    /// yet keeps the previous diagram, which is not something the host should report.
+    ///
+    /// TSX: `onError?: (event: MermaidErrorEvent) => void`.
+    pub on_error: Prop<Option<MermaidErrorReport>>,
 }
 
 /// Native Mermaid diagram view rendered headlessly via Merman + NSH's built-in `resvg` `<Image>`.
@@ -343,6 +539,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
     effect(move || {
         let commit = committed.get();
         let options = view_options(&option_props);
+        let reporter = Reporter::from_props(&option_props);
 
         // A newer request supersedes the one in flight: stop it at Merman's next checkpoint
         // rather than letting it finish into a result nobody wants.
@@ -359,10 +556,16 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
 
         match cached_mermaid(&commit.code, &options) {
             Ok(Some(diagram)) => {
-                rendered.set(state.with(|state| state.content(&commit, Ok(diagram))));
+                let result = Ok(diagram);
+                let content = state.with(|state| state.content(&commit, result.clone()));
+                report(&reporter, &commit, &result, &content);
+                rendered.set(content);
             }
             Err(error) => {
-                rendered.set(state.with(|state| state.content(&commit, Err(error))));
+                let result = Err(error);
+                let content = state.with(|state| state.content(&commit, result.clone()));
+                report(&reporter, &commit, &result, &content);
+                rendered.set(content);
             }
             Ok(None) => {
                 let job = RenderJob {
@@ -372,6 +575,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                     state,
                     rendered,
                     request,
+                    reporter,
                 };
                 let (task, control) = start_render(job);
                 pending_render.with(|slot| *slot = Some(PendingRender { control, task }));
@@ -474,11 +678,26 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                     .into_element()
             }
             ViewContent::Placeholder => view().p_3().into_element(),
-            ViewContent::Error(err) => view()
-                .p_3()
-                .rounded_md()
-                .child(text(format!("Mermaid render error: {err}")))
-                .into_element(),
+            ViewContent::Error(err) => {
+                // Only on the failure path, and only while the card is showing: the parser is
+                // asked for a position once per failed render, not once per frame.
+                let diagnostic = crate::diagnostic::diagnose(&committed.get().code);
+                let mut message = match &diagnostic {
+                    Some(diagnostic) => format!("Mermaid render error: {}", diagnostic.message),
+                    None => format!("Mermaid render error: {err}"),
+                };
+                if let Some((Some(line), Some(column))) =
+                    diagnostic.as_ref().map(|d| (d.line, d.column))
+                {
+                    message.push_str(&format!(" (line {line}, column {column})"));
+                }
+                let card = view().p_3().rounded_md().child(text(message));
+                let card = match diagnostic.and_then(|diagnostic| diagnostic.help) {
+                    Some(help) => card.child(text(help)),
+                    None => card,
+                };
+                card.into_element()
+            }
         }))
         .child(dynamic(move || {
             if !props.show_stream_stats.get() {
@@ -514,6 +733,43 @@ mod tests {
             width,
             height: width / 2.0,
         })
+    }
+
+    /// The event a host receives is a contract with the TS types: `{ width, height }` about the
+    /// diagram it will draw, and a message plus the parser's position about a failure.
+    #[test]
+    fn the_reported_events_carry_what_the_ts_types_promise() {
+        let event = render_event(&diagram(120.0));
+        assert_eq!(event["width"], serde_json::json!(120.0));
+        assert_eq!(event["height"], serde_json::json!(60.0));
+        assert_eq!(event.as_object().expect("an object").len(), 2);
+
+        let error = RenderError::Engine("unclosed bracket".into());
+        let event = error_event("flowchart LR\n  A[unclosed", &error);
+        assert_eq!(
+            event["message"],
+            serde_json::json!("Merman render error: unclosed bracket")
+        );
+        assert_eq!(event["line"], serde_json::json!(2));
+        assert_eq!(event["column"], serde_json::json!(4));
+        assert!(
+            event["code"].is_string(),
+            "the parser's code travels with it"
+        );
+        assert!(
+            event["help"].as_str().unwrap_or_default().contains("`]`"),
+            "the parser's hint travels with it: {event:?}"
+        );
+
+        // A failure the parser has no position for still reports its message, without inventing
+        // the fields it does not know.
+        let event = error_event("", &RenderError::EmptySource);
+        assert_eq!(
+            event["message"],
+            serde_json::json!("Mermaid source is empty")
+        );
+        assert!(event.get("line").is_none());
+        assert!(event.get("code").is_none());
     }
 
     /// One prop update, the way the effect sees it.

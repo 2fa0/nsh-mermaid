@@ -13,6 +13,31 @@ export {
   type ShikiThemeLike,
 } from "./themes";
 
+/** What a finished render reports: the diagram's natural size in points. */
+export interface MermaidRenderEvent {
+  width: number;
+  height: number;
+}
+
+/**
+ * What a failed render reports: the render error, plus the parser's own diagnostic when it
+ * has one.
+ */
+export interface MermaidErrorEvent {
+  /** The render error, for example `Mermaid render error: …`. */
+  message: string;
+  /** The parser's message without the prefix. */
+  parserMessage?: string;
+  /** Stable namespaced parser code, for example `merman.parse.diagram_parse`. */
+  code?: string;
+  /** Recovery hint from the parser, when it has one. */
+  help?: string;
+  /** 1-based line of the failing construct, when the span maps to the source as written. */
+  line?: number;
+  /** 1-based column (in characters), under the same condition. */
+  column?: number;
+}
+
 export interface MermaidDiagramProps {
   /** Mermaid diagram source text. */
   code: string;
@@ -92,6 +117,18 @@ export interface MermaidDiagramProps {
    * placeholder or error) and the time since the first commit. Measurement aid; off by default.
    */
   showStreamStats?: boolean;
+  /**
+   * Called after the view draws a diagram it just rendered, with its natural size in points.
+   * The markup stays in the render cache; a host that needs it reads the same diagram from
+   * Rust with `cached_mermaid(code, options)` instead of copying it across on every render.
+   */
+  onRender?: (event: MermaidRenderEvent) => void;
+  /**
+   * Called when a render fails and the view is showing that error, with the parser's line,
+   * column, code and hint when it has them. Not called while `streaming`: a source that is
+   * still being written keeps the previous diagram instead of reporting an error.
+   */
+  onError?: (event: MermaidErrorEvent) => void;
   /** Accessible label for screen readers. */
   label?: string;
   class?: string;
@@ -137,6 +174,8 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
       streamVersion={props.streamVersion}
       debounceMs={props.debounceMs}
       showStreamStats={props.showStreamStats}
+      onRender={props.onRender}
+      onError={props.onError}
       label={props.label}
     />
   );
