@@ -222,9 +222,6 @@ mod tests {
     fn a_shorter_cap_is_raised_to_the_quiet_period() {
         let policy = DebouncePolicy::new(Duration::from_millis(400), Duration::from_millis(100));
         assert_eq!(policy.max_wait(), Duration::from_millis(400));
-        assert_eq!(
-            policy.delay(at(0), at(0)),
-            Some(Duration::from_millis(400))
-        );
+        assert_eq!(policy.delay(at(0), at(0)), Some(Duration::from_millis(400)));
     }
 }

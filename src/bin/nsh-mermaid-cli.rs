@@ -3,7 +3,9 @@ use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use nsh_mermaid::{MermaidTheme, RenderError, RenderOptionOverrides, RenderOptions, diagnose, render_mermaid};
+use nsh_mermaid::{
+    MermaidTheme, RenderError, RenderOptionOverrides, RenderOptions, diagnose, render_mermaid,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -261,9 +263,7 @@ fn main() {
         .iter()
         .find(|arg| arg.as_str() != "--worker" && !arg.starts_with("--worker="))
     {
-        fail(&format!(
-            "unknown argument `{unknown}`\n{USAGE}"
-        ));
+        fail(&format!("unknown argument `{unknown}`\n{USAGE}"));
     }
 
     let result = if args.iter().any(|a| a == "--worker") {
@@ -380,9 +380,7 @@ fn run_render(args: &[String]) -> Result<(), String> {
 
     #[cfg(not(feature = "png"))]
     if format == OutputFormat::Png {
-        return Err(
-            "this build has no PNG support: rebuild with `--features cli,png`".to_string(),
-        );
+        return Err("this build has no PNG support: rebuild with `--features cli,png`".to_string());
     }
 
     let source = std::fs::read_to_string(&args.input)

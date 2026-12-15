@@ -3,7 +3,7 @@
 //! run `cargo test --test compatibility_test -- --ignored --nocapture` after changing it.
 
 use nsh_mermaid::{
-    AsciiRenderOptions, DiagramType, RenderOptions, MermaidTheme, detect_diagram_type,
+    AsciiRenderOptions, DiagramType, MermaidTheme, RenderOptions, detect_diagram_type,
     render_mermaid_ascii, render_mermaid_uncached,
 };
 
@@ -155,8 +155,9 @@ fn the_documented_terminal_support_matches() {
         let rendered = render_mermaid_ascii(sample.source, &AsciiRenderOptions::default());
         match sample.terminal {
             Terminal::Supported => {
-                let text = rendered
-                    .unwrap_or_else(|err| panic!("{} should render in a terminal: {err}", sample.id));
+                let text = rendered.unwrap_or_else(|err| {
+                    panic!("{} should render in a terminal: {err}", sample.id)
+                });
                 assert!(
                     text.lines().count() > 1,
                     "{} renders more than one line",

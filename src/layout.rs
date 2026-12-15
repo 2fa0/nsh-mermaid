@@ -136,12 +136,20 @@ mod tests {
     fn an_explicit_size_and_a_cap_take_the_smaller_one() {
         let mut bounds = bounds(Some(600.0), None);
         bounds.width = Some(300.0);
-        assert_eq!(display_size(2000.0, 1000.0, &bounds).unwrap(), (300.0, 150.0));
+        assert_eq!(
+            display_size(2000.0, 1000.0, &bounds).unwrap(),
+            (300.0, 150.0)
+        );
     }
 
     #[test]
     fn a_diagram_without_a_natural_size_is_an_error() {
-        for size in [(0.0, 100.0), (-1.0, 100.0), (f32::NAN, 100.0), (100.0, f32::INFINITY)] {
+        for size in [
+            (0.0, 100.0),
+            (-1.0, 100.0),
+            (f32::NAN, 100.0),
+            (100.0, f32::INFINITY),
+        ] {
             assert_eq!(
                 display_size(size.0, size.1, &bounds(Some(600.0), None)),
                 Err(SizeError::InvalidNaturalSize)
@@ -158,6 +166,9 @@ mod tests {
             max_width: Some(100.0),
             max_height: Some(100.0),
         };
-        assert_eq!(display_size(2000.0, 1000.0, &bounds).unwrap(), (512.0, 1000.0));
+        assert_eq!(
+            display_size(2000.0, 1000.0, &bounds).unwrap(),
+            (512.0, 1000.0)
+        );
     }
 }

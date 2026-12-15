@@ -34,7 +34,11 @@ mod tests {
     #[test]
     fn formats_all_error_variants_clearly() {
         assert!(RenderError::EmptySource.to_string().contains("empty"));
-        assert!(RenderError::NoDiagramDetected.to_string().contains("recognizable"));
+        assert!(
+            RenderError::NoDiagramDetected
+                .to_string()
+                .contains("recognizable")
+        );
         assert_eq!(
             RenderError::Engine("boom".into()).to_string(),
             "Merman render error: boom"

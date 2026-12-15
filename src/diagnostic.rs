@@ -6,9 +6,7 @@
 
 use merman::{OperationControl, PrepareSourceRequest};
 
-use crate::preprocess::{
-    decode_mermaid_source, detect_diagram_type, normalize_flowchart_quotes,
-};
+use crate::preprocess::{decode_mermaid_source, detect_diagram_type, normalize_flowchart_quotes};
 
 /// What the parser said about a source that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +47,7 @@ pub fn diagnose(source: &str) -> Option<Diagnostic> {
     let faithful = parsed == trimmed;
 
     let error = crate::engine::renderer()
-        .prepare_source(PrepareSourceRequest::new(
-            &parsed,
-            OperationControl::new(),
-        ))
+        .prepare_source(PrepareSourceRequest::new(&parsed, OperationControl::new()))
         .err()?;
     let merman::RenderError::Parse(diagnostic) = error else {
         return None;
@@ -85,7 +80,11 @@ fn position(source: &str, offset: usize) -> Option<(u32, u32)> {
     }
     let before = &source[..offset];
     let line = before.matches('\n').count() as u32 + 1;
-    let column = before.rsplit('\n').next().map(|line| line.chars().count())? as u32 + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map(|line| line.chars().count())? as u32
+        + 1;
     Some((line, column))
 }
 
@@ -97,7 +96,10 @@ mod tests {
     fn a_parse_error_carries_a_code_and_the_user_position() {
         let diagnostic = diagnose("flowchart LR\n  A[broken\n").expect("parser reports a span");
         assert!(
-            diagnostic.code.as_deref().is_some_and(|code| code.contains("parse")),
+            diagnostic
+                .code
+                .as_deref()
+                .is_some_and(|code| code.contains("parse")),
             "code: {:?}",
             diagnostic.code
         );

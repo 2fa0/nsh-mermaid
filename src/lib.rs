@@ -10,9 +10,9 @@ pub mod engine;
 pub mod error;
 pub mod layout;
 pub mod options;
-pub mod preprocess;
 #[cfg(feature = "png")]
 pub mod png;
+pub mod preprocess;
 pub mod stream;
 pub mod svg;
 pub mod theme;
@@ -32,9 +32,10 @@ pub use engine::{
 };
 pub use error::RenderError;
 pub use layout::{DisplayBounds, SizeError, display_size};
+pub use options::{DEFAULT_PADDING, RenderOptionOverrides, RenderOptions};
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError};
-pub use options::{DEFAULT_PADDING, RenderOptionOverrides, RenderOptions};pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
+pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
 pub use stream::{ViewContent, ViewState};
 pub use svg::SvgStyleOptions;
 pub use theme::{

@@ -76,7 +76,9 @@ fn target_size(width: f32, height: f32, scale: f32) -> Result<(u32, u32), PngErr
 
     let scaled_width = (width * scale).ceil();
     let scaled_height = (height * scale).ceil();
-    if !(scaled_width.is_finite() && scaled_height.is_finite()) || scaled_width < 1.0 || scaled_height < 1.0
+    if !(scaled_width.is_finite() && scaled_height.is_finite())
+        || scaled_width < 1.0
+        || scaled_height < 1.0
     {
         return Err(PngError::InvalidScale);
     }
@@ -152,10 +154,19 @@ mod tests {
     fn bad_scales_and_sizes_are_rejected() {
         assert_eq!(target_size(100.0, 50.0, 0.0), Err(PngError::InvalidScale));
         assert_eq!(target_size(100.0, 50.0, -2.0), Err(PngError::InvalidScale));
-        assert_eq!(target_size(100.0, 50.0, f32::NAN), Err(PngError::InvalidScale));
-        assert_eq!(target_size(100.0, 50.0, f32::INFINITY), Err(PngError::InvalidScale));
+        assert_eq!(
+            target_size(100.0, 50.0, f32::NAN),
+            Err(PngError::InvalidScale)
+        );
+        assert_eq!(
+            target_size(100.0, 50.0, f32::INFINITY),
+            Err(PngError::InvalidScale)
+        );
         assert_eq!(target_size(0.0, 50.0, 1.0), Err(PngError::InvalidSize));
-        assert_eq!(target_size(100.0, f32::NAN, 1.0), Err(PngError::InvalidSize));
+        assert_eq!(
+            target_size(100.0, f32::NAN, 1.0),
+            Err(PngError::InvalidSize)
+        );
     }
 
     #[test]

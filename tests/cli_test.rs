@@ -11,10 +11,8 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(tag: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "nsh-mermaid-cli-{}-{tag}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("nsh-mermaid-cli-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temporary directory");
         Self(dir)
@@ -122,7 +120,11 @@ fn strict_mode_reports_an_unknown_theme_and_keeps_serving() {
 
     assert_eq!(replies.len(), 3);
     assert_eq!(replies[0]["ok"], true, "default mode still falls back");
-    assert_eq!(replies[0].get("errorCode"), None, "0.3.0 shape is unchanged");
+    assert_eq!(
+        replies[0].get("errorCode"),
+        None,
+        "0.3.0 shape is unchanged"
+    );
 
     assert_eq!(replies[1]["id"], 2);
     assert_eq!(replies[1]["ok"], false);
