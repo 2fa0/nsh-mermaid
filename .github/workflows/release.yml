@@ -12,6 +12,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CLI_FEATURES: fast,cli,png
 
 jobs:
   build-cli:
@@ -64,9 +65,10 @@ jobs:
           key: cli-${{ matrix.target }}
 
       - name: Build nsh-mermaid-cli
+        shell: bash
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --locked --no-default-features --features "fast,cli,png" --bin nsh-mermaid-cli --target ${{ matrix.target }}
+        run: cargo build --release --locked --no-default-features --features "$CLI_FEATURES" --bin nsh-mermaid-cli --target ${{ matrix.target }}
 
       - name: Write CLI help for the archive
         shell: bash
@@ -76,11 +78,13 @@ jobs:
           set -euo pipefail
           if [[ "${{ matrix.cross_linux_arm64 }}" == "true" ]]; then
             # The arm64 binary cannot run on this runner: build a host copy for its help text.
-            cargo build --release --locked --no-default-features --features fast,cli --bin nsh-mermaid-cli
+            cargo build --release --locked --no-default-features --features "$CLI_FEATURES" --bin nsh-mermaid-cli
             ./target/release/nsh-mermaid-cli --help > USAGE.txt
           else
             ./target/${{ matrix.target }}/release/nsh-mermaid-cli${{ matrix.bin_ext }} --help > USAGE.txt
           fi
+          grep -q -- "--scale" USAGE.txt
+          grep -q -- "--font-file" USAGE.txt
 
       - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
