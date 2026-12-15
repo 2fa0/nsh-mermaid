@@ -36,11 +36,15 @@ Most Mermaid integrations spin up a WebView, Chromium, or Node.js just to draw a
 | **Two-color theming + 15 themes** | Pass just `bg` and `fg` (**Mono Mode**) to derive a cohesive palette automatically, fine-tune individual slots in **Enriched Mode**, or extract colors directly from VS Code / Shiki themes via `from_shiki_theme()`. |
 | **Family-aware categorical recoloring** | Seeds categorical scales from `accent` for pie, Git, journey, Gantt, quadrant, XY charts, timeline, and C4, using `quick-xml` post-processing to replace hardcoded stock palettes (such as Journey and C4) while preserving explicit user colors. |
 | **Multiple ways to run it** | NSH TSX `<MermaidDiagram />` and Rust `mermaid_view()`, standalone headless Rust crate (`--no-default-features`), terminal Unicode/ASCII renderer (`render_mermaid_ascii`), and a standalone `nsh-mermaid-cli` binary. |
+| **Streaming-safe** | `streaming` + `streamId` keep the last valid diagram while a fence is still being written (no error flashing), `debounceMs` collapses dozens of updates per second, and `fit="contain"` scales a diagram down to a narrow window. |
+| **Rasters when you need them** | Optional `png` feature: `RenderedDiagram::to_png(scale)` rasterizes the final SVG with resvg, so themes, transparency and padding match the preview; the CLI writes files with `render -o *.png`. |
 | **Production details handled** | Automatic light/dark `theme="auto"` tracking in NSH, Mermaid v12 coverage across 34 diagram families, flowchart quote normalization with fallback Markdown XML/HTML entity decoding, typed SVG style overrides, and a 64-entry option-aware LRU cache. |
 
 ---
 
 ## Gallery
+
+Support ranges, samples and known differences: [compatibility matrix](docs/compatibility.md) (Chinese, with English row labels).
 
 Every image below is rendered directly by `nsh-mermaid` in pure Rust — no browser or external Mermaid runtime involved.
 
@@ -119,6 +123,7 @@ nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", default-features = 
 | `nsh` | Yes | Enables NSH native module registration and `MermaidView` / `mermaid_view()` |
 | `fast` | Yes | Uses Merman's `Renderer::fast()` compact SVG path with Mermaid v12 fallback |
 | `cli` | No | Builds the standalone `nsh-mermaid-cli` JSON/NDJSON binary (zero NSH dependency) |
+| `png` | No | Exports PNG through resvg (`RenderedDiagram::to_png`) and lets the CLI write `render -o *.png` |
 
 ---
 
@@ -157,6 +162,23 @@ export function MonoDiagram() {
       padding={20}
     />
   );
+}
+
+// Streaming: a half-written fence keeps the last valid diagram; commits after 150 ms quiet
+export function StreamingCard({ code, isGenerating, blockId }) {
+  return (
+    <MermaidDiagram
+      code={code}
+      streaming={isGenerating}
+      streamId={blockId}
+      debounceMs={150}
+    />
+  );
+}
+
+// Narrow window: scale down to 320 points wide, never up
+export function NarrowCard() {
+  return <MermaidDiagram code={chart} fit="contain" maxWidth={320} />;
 }
 ```
 
@@ -211,6 +233,8 @@ let custom = render_mermaid(
 )?;
 ```
 
+- With the `png` feature, rasterize the final SVG (`rendered.to_png(2.0)?`); the caller decides where the file goes, and themes, transparency and padding match the preview.
+- On failure, `diagnose(source)` returns the engine's structured diagnostic (code, plus a position when it maps back to your own text) without parsing the error string; the `RenderError` enum is unchanged.
 - Use `with_overrides` to keep the resolved preset and replace individual colors; use `colors` or `mono` for a standalone palette.
 - Extract a palette directly from a Shiki / VS Code TextMate theme with `from_shiki_theme(&shiki_theme)` in Rust or `fromShikiTheme(theme)` in TSX.
 - Existing Rust imports under `nsh_mermaid::engine` still work. If you exhaustively match the five original `MermaidTheme` variants, handle the new presets or add a fallback arm when upgrading.
@@ -260,6 +284,15 @@ Each response line has the shape:
 {"ok":true,"dataUri":"data:image/svg+xml;base64,...","width":182.0,"height":74.0}
 ```
 
+It also converts Mermaid files directly (PNG needs a build with the `png` feature; existing files are never overwritten, and unknown arguments fail instead of falling back to stdin and waiting):
+
+```bash
+nsh-mermaid-cli render diagram.mmd -o diagram.svg
+nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2
+```
+
+Add `"strict": true` to a request to make configuration mistakes explicit: an unknown theme fails with `ok:false` and `errorCode:"unknown_theme"`, parse failures carry a stable code, and `line` / `column` are included only when the span maps back to the text you wrote. Without `strict`, responses are identical to 0.3.0.
+
 ---
 
 ## Development & Testing
@@ -267,6 +300,9 @@ Each response line has the shape:
 ```bash
 # Pure Rust engine, theme, SVG style, resvg-compat, and ASCII tests (no NSH host needed)
 cargo test --no-default-features
+
+# PNG export and the CLI file mode
+cargo test --no-default-features --features fast,cli,png
 
 # Full test suite including NSH component bindings
 cargo test
