@@ -51,6 +51,22 @@ export interface MermaidDiagramProps {
   height?: number;
   /** Wrap the diagram in a horizontally scrollable container (default: `true`). */
   scrollable?: boolean;
+  /**
+   * Treat `code` as still being generated: a source that does not parse keeps the last valid
+   * diagram instead of replacing it with an error (default: `false`).
+   */
+  streaming?: boolean;
+  /**
+   * Identity of the code block being shown. A new id drops the retained diagram, so a
+   * component reused for another block never shows the previous block's diagram.
+   */
+  streamId?: string;
+  /**
+   * Quiet period in milliseconds before a change is committed while `streaming`
+   * (default: `150`). `0` commits every change; continuous input still commits at least
+   * every 600 ms.
+   */
+  debounceMs?: number;
   /** Accessible label for screen readers. */
   label?: string;
   class?: string;
@@ -88,6 +104,9 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
       fontSize={props.fontSize}
       width={props.width}
       height={props.height}
+      streaming={props.streaming}
+      streamId={props.streamId}
+      debounceMs={props.debounceMs}
       label={props.label}
     />
   );

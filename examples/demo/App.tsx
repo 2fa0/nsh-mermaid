@@ -78,6 +78,15 @@ const SAMPLES: Sample[] = [
 
 const THEMES: MermaidThemeName[] = ["auto", ...BEAUTIFUL_THEMES];
 
+/**
+ * Source the demo types out in pieces, the way an agent streams a fence: the first
+ * presses leave the flowchart half-written so it does not parse.
+ */
+const STREAM_BLOCKS: Record<string, string[]> = {
+  A: ["flowchart LR\n  A[开始", "] --> B", "[结束", "]"],
+  B: ["sequenceDiagram\n  App->>Ext: render", "\n  Ext-->>App: SVG"],
+};
+
 const MONO_PRESET: DiagramColors = {
   bg: "#0a1628",
   fg: "#60a5fa",
@@ -88,6 +97,62 @@ function App() {
   const selectedTheme = signal<MermaidThemeName>("auto");
   const transparent = signal(false);
   const useMonoOverride = signal(false);
+  const streamBlock = signal("A");
+  const streamCode = signal("");
+  const streamStep = signal(0);
+  const streaming = signal(false);
+  const streamTimer = signal<number | undefined>(undefined);
+
+  const stopStream = () => {
+    clearTimeout(streamTimer());
+    streamTimer.set(undefined);
+  };
+
+  const streamScript = () => STREAM_BLOCKS[streamBlock()] ?? STREAM_BLOCKS.A;
+
+  const advanceStream = () => {
+    const script = streamScript();
+    const step = streamStep();
+    // Streaming first: the half-written source must never be rendered as final.
+    streaming.set(true);
+    if (step >= script.length) {
+      streamCode.set("");
+      streamStep.set(0);
+      return;
+    }
+    streamCode.set(streamCode() + script[step]);
+    streamStep.set(step + 1);
+  };
+
+  const switchBlock = () => {
+    stopStream();
+    streamBlock.set(streamBlock() === "A" ? "B" : "A");
+    streamCode.set("");
+    streamStep.set(0);
+    streaming.set(false);
+  };
+
+  /** Types a block out every 40 ms, faster than the component's 150 ms quiet period. */
+  const autoFeed = () => {
+    stopStream();
+    const script = streamScript();
+    streamCode.set("");
+    streamStep.set(0);
+    streaming.set(true);
+    let next = 0;
+    const tick = () => {
+      if (next >= script.length) {
+        streaming.set(false);
+        streamTimer.set(undefined);
+        return;
+      }
+      streamCode.set(streamCode() + script[next]);
+      next += 1;
+      streamStep.set(next);
+      streamTimer.set(setTimeout(tick, 40));
+    };
+    tick();
+  };
 
   const currentSample = () => SAMPLES.find((s) => s.id === selectedId()) ?? SAMPLES[0];
 
@@ -160,6 +225,44 @@ function App() {
             {() => (useMonoOverride() ? "Mono Mode (#0a1628 / #60a5fa): ON" : "Try Mono Mode")}
           </Text>
         </Button>
+      </View>
+
+      <View class="gap-2 rounded-xl border border-border p-3">
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Text class="text-xs text-muted-foreground">Streaming:</Text>
+          <Button onPress={advanceStream} class="px-2.5 py-1 rounded-md border border-border">
+            <Text class="text-xs text-foreground">逐段输入</Text>
+          </Button>
+          <Button onPress={autoFeed} class="px-2.5 py-1 rounded-md border border-border">
+            <Text class="text-xs text-foreground">自动输入</Text>
+          </Button>
+          <Button
+            onPress={() => {
+              stopStream();
+              streaming.set(false);
+            }}
+            class="px-2.5 py-1 rounded-md border border-border"
+          >
+            <Text class="text-xs text-foreground">结束生成</Text>
+          </Button>
+          <Button onPress={switchBlock} class="px-2.5 py-1 rounded-md border border-border">
+            <Text class="text-xs text-foreground">切换消息</Text>
+          </Button>
+          <Text class="text-xs text-muted-foreground">
+            {() =>
+              `${streamBlock()} · ${streaming() ? "生成中" : "已结束"} · ${streamStep()}/${streamScript().length}`}
+          </Text>
+        </View>
+        <View class="rounded-lg border border-border p-2">
+          <MermaidDiagram
+            code={streamCode()}
+            streaming={streaming()}
+            streamId={streamBlock()}
+            theme={selectedTheme()}
+            transparent={transparent()}
+            scrollable={false}
+          />
+        </View>
       </View>
 
       <Scroll class="flex-1 rounded-xl border border-border bg-card p-4">

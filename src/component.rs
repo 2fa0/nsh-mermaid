@@ -1,7 +1,11 @@
+use std::time::Instant;
+
 use nsh_core::prelude::*;
 
+use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 use crate::engine::render_mermaid;
 use crate::options::{RenderOptionOverrides, RenderOptions};
+use crate::stream::{ViewContent, ViewState};
 use crate::theme::MermaidTheme;
 
 /// Props for [`MermaidView`], shared across Rust and TSX callers.
@@ -63,13 +67,37 @@ pub struct MermaidViewProps {
     pub height: Prop<Option<f32>>,
     /// Optional accessible label for screen readers.
     pub label: Prop<Option<String>>,
+    /// Treat `code` as still being generated: a source that does not parse keeps the last
+    /// valid diagram instead of replacing it with an error. Default: `false`.
+    #[prop(default = false)]
+    pub streaming: Prop<bool>,
+    /// Identity of the code block being shown. A new id drops the retained diagram, so a
+    /// component reused for another block never shows the previous block's diagram.
+    pub stream_id: Prop<Option<String>>,
+    /// Quiet period in milliseconds before a change is committed while `streaming` (default:
+    /// 150). `0` commits every change. Continuous input still commits at least every 600 ms.
+    pub debounce_ms: Prop<Option<u32>>,
 }
 
 /// Native Mermaid diagram view rendered headlessly via Merman + NSH's built-in `resvg` `<Image>`.
 #[component]
 pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
+    // The last valid diagram belongs to this component instance, not to a global cache:
+    // two blocks that render the same source must not guess each other's state.
+    let state = stored(ViewState::default());
+
+    // Coalescing keeps its own copy of the newest text, so the timer commits what arrived
+    // last, not what was current when it was scheduled.
+    let committed = signal(props.code.get());
+    let latest = stored(props.code.get());
+    let coalescer = stored(Coalescer::new(DebouncePolicy::default()));
+    let pending_timer = stored(None::<Spawned<()>>);
+    let bound_block = stored(props.stream_id.get());
+
     let rendered = computed(move || {
-        let source = props.code.get();
+        let source = committed.get();
+        let stream_id = props.stream_id.get();
+        let streaming = props.streaming.get();
         let requested = MermaidTheme::from_str_lossy(&props.theme.get());
         let theme = if requested == MermaidTheme::Auto {
             let is_dark = dark();
@@ -102,11 +130,69 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                 border_radius: props.border_radius.get(),
                 font_size: props.font_size.get(),
             });
-        render_mermaid(&source, &options)
+        let result = render_mermaid(&source, &options);
+        state.with(|state| state.content(stream_id.as_deref(), streaming, result))
+    });
+
+    // While streaming, bursts of `code` changes collapse into one render. Everything the
+    // timer needs lives in signals: a cancelled timeout never writes, and a render is always
+    // synchronous with the text it shows, so no result can arrive out of order.
+    effect(move || {
+        let code = props.code.get();
+        let streaming = props.streaming.get();
+        let stream_id = props.stream_id.get();
+        let quiet_ms = props.debounce_ms.get().unwrap_or(DEFAULT_QUIET_MS);
+
+        latest.with(|latest| *latest = code.clone());
+
+        // Another block: drop the previous block's pending work and show its text now.
+        let block_changed = bound_block.with(|bound| bound.as_deref() != stream_id.as_deref());
+        if block_changed {
+            bound_block.with(|bound| *bound = stream_id.clone());
+            pending_timer.with(|timer| {
+                if let Some(timer) = timer.take() {
+                    timer.cancel();
+                }
+            });
+            coalescer.with(Coalescer::reset);
+            committed.set(code);
+            return;
+        }
+
+        pending_timer.with(|timer| {
+            if let Some(timer) = timer.take() {
+                timer.cancel();
+            }
+        });
+
+        if !streaming || quiet_ms == 0 {
+            coalescer.with(Coalescer::reset);
+            committed.set(code);
+            return;
+        }
+
+        let policy = DebouncePolicy::from_quiet_ms(quiet_ms);
+        let due = coalescer.with(|coalescer| {
+            coalescer.set_policy(policy);
+            coalescer.on_input(Instant::now())
+        });
+        match due {
+            Due::Now => committed.set(code),
+            Due::After(delay) => {
+                let timer = set_timeout(delay, move || {
+                    pending_timer.with(|timer| {
+                        timer.take();
+                    });
+                    coalescer.with(Coalescer::on_fire);
+                    committed.set(latest.with(|latest| latest.clone()));
+                });
+                pending_timer.with(|slot| *slot = Some(timer));
+            }
+        }
     });
 
     view().child(dynamic(move || match rendered.get() {
-        Ok(diagram) => {
+        ViewContent::Diagram(diagram) => {
             let w = props.width.get().unwrap_or(diagram.width);
             let h = props.height.get().unwrap_or(diagram.height);
             let label = props
@@ -120,7 +206,8 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                 .label(label)
                 .into_element()
         }
-        Err(err) => view()
+        ViewContent::Placeholder => view().p_3().into_element(),
+        ViewContent::Error(err) => view()
             .p_3()
             .rounded_md()
             .child(text(format!("Mermaid render error: {err}")))

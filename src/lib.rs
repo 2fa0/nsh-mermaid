@@ -4,10 +4,12 @@
 
 pub mod ascii;
 pub mod cache;
+pub mod debounce;
 pub mod engine;
 pub mod error;
 pub mod options;
 pub mod preprocess;
+pub mod stream;
 pub mod svg;
 pub mod theme;
 
@@ -18,6 +20,7 @@ pub use ascii::{
     AsciiRenderOptions, AsciiTheme, ColorMode, diagram_colors_to_ascii_theme, render_mermaid_ascii,
 };
 pub use cache::{CACHE_CAPACITY, clear_render_cache, render_cache_len};
+pub use debounce::{Coalescer, DEFAULT_MAX_WAIT_MS, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 pub use engine::{
     RenderedDiagram, render_mermaid, render_mermaid_svg, render_mermaid_svg_uncached,
     render_mermaid_uncached,
@@ -25,6 +28,7 @@ pub use engine::{
 pub use error::RenderError;
 pub use options::{DEFAULT_PADDING, RenderOptionOverrides, RenderOptions};
 pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
+pub use stream::{ViewContent, ViewState};
 pub use svg::SvgStyleOptions;
 pub use theme::{
     DiagramColors, MermaidTheme, ResolvedPalette, ShikiTheme, ShikiTokenColor, from_shiki_theme,
