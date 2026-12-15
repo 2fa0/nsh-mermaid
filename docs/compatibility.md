@@ -4,6 +4,21 @@
 
 Every row below points at a runnable sample in `tests/compatibility_test.rs`; changing a row means changing that file too.
 
+## English summary
+
+`nsh-mermaid` renders Mermaid through [Merman](https://github.com/Latias94/merman) and emits SVG that resvg and native `<Image>` elements rasterize directly. Support is recorded in three layers:
+
+| Layer | Meaning | Guaranteed by |
+| --- | --- | --- |
+| Type detection | `detect_diagram_type` recognizes the documented type | test assertion |
+| SVG output | non-empty SVG with a measurable size | test assertion |
+| Terminal output | the ASCII/Unicode renderer draws the sample | test assertion per sample |
+| Visual comparison | a human put the official Mermaid render next to ours | recorded in `MANUAL_CHECKS`, see the table below |
+
+Diagram families with samples in the matrix: flowchart (including nested subgraphs, `classDef`, long CJK labels and `<br/>`), sequence, class, state, ER and quadrant charts. Terminal rendering covers flowcharts, state, sequence, class, ER, pie, gantt, mindmap and XY charts; `quadrantChart` is SVG-only and says so. "已对照 = 待补版本" means a comparison exists but its official Mermaid version and font setup were not recorded, so it does not claim parity yet.
+
+Known limits: PNG output is macOS-verified for CJK glyphs and unverified on Linux/Windows fonts; no cross-platform pixel-identity promise. Rows and samples live in [`tests/compatibility_test.rs`](../tests/compatibility_test.rs); regenerate the tables with `cargo test --test compatibility_test -- --ignored --nocapture`.
+
 ## 怎么看
 
 结论分三层，表格里分开标注，不混在一起：
@@ -12,30 +27,55 @@ Every row below points at a runnable sample in `tests/compatibility_test.rs`; ch
 | --- | --- | --- |
 | 类型识别 | `detect_diagram_type` 认出了预期类型 | 测试断言 |
 | 渲染成功 | 产出非空 SVG、有可测尺寸 | 测试断言 |
-| 人工视觉对照 | 和官方 Mermaid 的同图逐项比对 | 人工，见下表"已对照" |
+| 人工视觉对照 | 和官方 Mermaid 的同图逐项比对 | 人工，记录在 `MANUAL_CHECKS` |
 
-"终端"一列只看 ASCII / Unicode 渲染器：`✅` 表示测试断言它能出图，`—` 表示渲染器明确拒绝，不假装支持。
+"终端"一列只看 ASCII / Unicode 渲染器：`✅` 表示渲染器出图，`❌` 表示渲染器明确拒绝，不假装支持。
+
+"已对照"读法：
+
+- **是**：人工对照过，且官方版本、主题、字体都记在下面的对照记录里。
+- **待补版本**：本轮复查前对照过，但当时没有固定版本 / 字体，结论先保留、版本待补。补记时只改 `MANUAL_CHECKS`，表格重新生成不会丢。
+- **否**：只有自动断言（类型识别 + 出图），没有做过逐格视觉对照。
 
 ## 矩阵
 
-生成方式：`cargo test --test compatibility_test -- --ignored --nocapture`，改样例后重新跑一遍再贴。
+生成方式：`cargo test --test compatibility_test -- --ignored --nocapture`，改样例后重新跑一遍再贴。SVG 与终端两列由生成器当场渲染得出，不是写死的；"已对照"和"已知差异"来自 `MANUAL_CHECKS`，是按样例 ID 单独保存的人工记录，所以重新生成只会重排，不会覆盖。
 
 | 图表类型 | 语法点 | 样例 | SVG | 终端 | 已对照 | 已知差异 |
 | --- | --- | --- | --- | --- | --- | --- |
-| Flowchart | 方向、节点形状、带标签连线 | `flowchart-basic` | ✅ | ✅ | 是 | 无 |
-| Flowchart | 嵌套子图与跨子图连线 | `flowchart-subgraph` | ✅ | ✅ | 是 | 无 |
-| Flowchart | `classDef` / `class` / `linkStyle` 手写样式 | `flowchart-classdef` | ✅ | ✅ | 否 | 终端不体现手写样式 |
-| Flowchart | 长中文标签与中文边标签 | `flowchart-chinese` | ✅ | ✅ | 是 | 终端按字符宽度重新排版 |
-| Flowchart | 标签内换行（`<br/>`） | `flowchart-linebreak` | ✅ | ✅ | 否 | 换行保留为多行文本，不保证逐行基线一致 |
-| Sequence | 参与者别名、消息、`loop` / `alt` 片段 | `sequence-basic` | ✅ | ✅ | 是 | 无 |
-| Sequence | `Note over` 与自消息 | `sequence-note` | ✅ | ✅ | 否 | 无 |
-| Class | 成员、方法、关系与泛型 | `class-basic` | ✅ | ✅ | 是 | 无 |
-| State | 初始状态、带标签迁移、复合状态 | `state-basic` | ✅ | ✅ | 是 | 无 |
-| State | `choice` 与 `note` | `state-choice` | ✅ | ✅ | 否 | 无 |
-| Er | 关系基数与实体属性 | `er-basic` | ✅ | ✅ | 是 | 无 |
-| QuadrantChart | 象限图 | `quadrant-chart` | ✅ | — | 否 | 终端渲染器不支持该类型，SVG 正常 |
+| Flowchart | 方向、节点形状、带标签连线 | `flowchart-basic` | ✅ | ✅ | 待补版本 | 无 |
+| Flowchart | 嵌套子图与跨子图连线 | `flowchart-subgraph` | ✅ | ✅ | 待补版本 | 无 |
+| Flowchart | `classDef` / `class` / `linkStyle` 手写样式 | `flowchart-classdef` | ✅ | ✅ | 待补版本 | 终端不体现手写样式 |
+| Flowchart | 长中文标签与中文边标签 | `flowchart-chinese` | ✅ | ✅ | 待补版本 | 终端按字符宽度重新排版 |
+| Flowchart | 标签内换行（`<br/>`） | `flowchart-linebreak` | ✅ | ✅ | 待补版本 | 换行保留为多行文本，不保证逐行基线一致 |
+| Sequence | 参与者别名、消息、`loop` / `alt` 片段 | `sequence-basic` | ✅ | ✅ | 待补版本 | 无 |
+| Sequence | `Note over` 与自消息 | `sequence-note` | ✅ | ✅ | 待补版本 | 无 |
+| Class | 成员、方法、关系与泛型 | `class-basic` | ✅ | ✅ | 待补版本 | 无 |
+| State | 初始状态、带标签迁移、复合状态 | `state-basic` | ✅ | ✅ | 待补版本 | 无 |
+| State | `choice` 与 `note` | `state-choice` | ✅ | ✅ | 待补版本 | 无 |
+| QuadrantChart | 象限图（终端不支持，SVG 支持） | `quadrant-chart` | ✅ | ❌ | 待补版本 | 终端渲染器不支持该类型，SVG 正常 |
+| Er | 关系基数与实体属性 | `er-basic` | ✅ | ✅ | 待补版本 | 无 |
 
-"已对照 = 否"不是没验证，而是只做到了自动断言（类型识别 + 出图），还没和官方 Mermaid 逐格比对。对照时固定官方 Mermaid 版本、字体和主题，否则排版差异说明不了任何问题。
+## 人工对照记录
+
+这张表是人工部分的事实来源，和矩阵分开保存：对照一次记录一行，写清官方 Mermaid 版本、双方使用的主题与字体、以及肉眼可见的差异。没验证的格子留"未记录"，不要按印象填。
+
+| 样例 | 官方 Mermaid 版本 | 主题 / 字体 | 差异 |
+| --- | --- | --- | --- |
+| `flowchart-basic` | 未记录 | 未记录 | 无 |
+| `flowchart-subgraph` | 未记录 | 未记录 | 无 |
+| `flowchart-classdef` | 未记录 | 未记录 | 终端不体现手写样式 |
+| `flowchart-chinese` | 未记录 | 未记录 | 终端按字符宽度重新排版 |
+| `flowchart-linebreak` | 未记录 | 未记录 | 换行保留为多行文本，不保证逐行基线一致 |
+| `sequence-basic` | 未记录 | 未记录 | 无 |
+| `sequence-note` | 未记录 | 未记录 | 无 |
+| `class-basic` | 未记录 | 未记录 | 无 |
+| `state-basic` | 未记录 | 未记录 | 无 |
+| `state-choice` | 未记录 | 未记录 | 无 |
+| `er-basic` | 未记录 | 未记录 | 无 |
+| `quadrant-chart` | 未记录 | 未记录 | 终端渲染器不支持该类型，SVG 正常 |
+
+做对照时固定官方版本、主题和字体，否则排版差异说明不了任何问题；版本或字体没记下来的行，矩阵里只算"待补版本"，不算"是"。
 
 ## PNG 与字体
 
@@ -47,18 +87,20 @@ NSH 应用（需要原生组件和 `theme="auto"` 跟随深浅色）：
 
 ```toml
 [dependencies]
-nsh-mermaid = "0.3"
+nsh-mermaid = "0.4"
 ```
 
 纯 Rust 无头调用（不需要 NSH 运行时；要 PNG 再加 `png`）：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.3", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { version = "0.4", default-features = false, features = ["fast", "png"] }
 ```
 
 两段分开写是有意的：同一份 `[dependencies]` 里放两行 `nsh-mermaid` 会重复键，复制过来直接编译失败。
 
+0.4.0 把 `MermaidViewProps` 从 23 个字段扩到 31 个，新增 `fit` / `max_width` / `max_height` / `streaming` / `stream_id` / `stream_version` / `debounce_ms` / `show_stream_stats`。用 `mermaid_view()` builder 的调用方不用改；逐字段写结构体字面量的调用方需要补上 `..Default::default()`，中英文 README 的「从 0.3 升级到 0.4」一节有示例。
+
 ## 发现差异怎么办
 
-留最小复现：一段能跑的最短源码 + 期望画面 + 实际画面，在 [`tests/compatibility_test.rs`](../tests/compatibility_test.rs) 里加一行样例和对应的断言。修不了就先在"已知差异"里写清楚，别让它只存在于某个 issue 的评论里。
+留最小复现：一段能跑的最短源码 + 期望画面 + 实际画面，在 [`tests/compatibility_test.rs`](../tests/compatibility_test.rs) 里加一行样例、一条 `ManualCheck` 和对应的断言。修不了就先在"已知差异"里写清楚，别让它只存在于某个 issue 的评论里。

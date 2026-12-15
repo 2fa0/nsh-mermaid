@@ -1,0 +1,116 @@
+# 用 Rust 生成第一张 Mermaid 流程图
+
+准备好 Rust 1.88+ 和 Cargo，首次构建需要联网下载依赖。下面固定使用已验证的 [0.3.0 标签](https://github.com/2fa0/nsh-mermaid/tree/0.3.0)，不需要 NSH、Node.js 或浏览器参与渲染。要用流式组件、`fit`、PNG 字体这些 0.4.0 接口，见文末「用开发版」。
+
+## 1. 创建项目
+
+```sh
+cargo new mermaid-demo
+cd mermaid-demo
+```
+
+把下面一行加到 `Cargo.toml` 已有的 `[dependencies]` 下。已有同名依赖时，替换那一行。
+
+```toml
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.3.0", default-features = false, features = ["fast"] }
+```
+
+## 2. 替换 src/main.rs
+
+```rust
+use nsh_mermaid::{RenderOptions, render_mermaid};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let source = "flowchart LR\nA[输入] --> B[渲染] --> C[完成]";
+    let diagram = render_mermaid(source, &RenderOptions::default())?;
+    std::fs::write("diagram.svg", diagram.svg)?;
+    println!("Saved diagram.svg");
+    Ok(())
+}
+```
+
+## 3. 运行并查看
+
+```sh
+cargo run
+```
+
+终端出现 `Saved diagram.svg` 后，在项目根目录打开 `diagram.svg`，可以看到从左到右的「输入 → 渲染 → 完成」。再次运行会覆盖当前目录的同名文件（库本身不写文件，路径和覆盖策略由你决定）。
+
+要画自己的图，把 `source` 换成 Mermaid 源码。若已有 `diagram.mmd`，把读取和渲染两行改为以下内容。
+
+```rust
+let source = std::fs::read_to_string("diagram.mmd")?;
+let diagram = render_mermaid(&source, &RenderOptions::default())?;
+```
+
+## 4. 换成别的主题
+
+```rust
+use nsh_mermaid::{MermaidTheme, RenderOptions};
+
+let options = RenderOptions::with_theme(MermaidTheme::TokyoNight).transparent(true);
+let diagram = render_mermaid(source, &options)?;
+```
+
+`transparent(true)` 去掉不透明底色，适合贴在自己的深色卡片上；可用主题名见 README 的「内置主题」，拼错名会被 `diagnose()` 指出来。
+
+## 5. 导出 PNG（需要带 `png` 的实现）
+
+`0.3.0` 标签还没有 `to_png`（实测报 `no method named to_png`）。这一步要用开发版，或等 `0.4.0` 发布后换成版本号依赖：
+
+```toml
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
+```
+
+```rust
+let png = diagram.to_png(2.0)?;          // 2 倍分辨率，16 MP 上限
+std::fs::write("diagram.png", png)?;
+```
+
+PNG 是把同一份 SVG 光栅化，所以主题、透明背景和留白与预览一致。字体来自系统：容器里没有中文字体时用 `PngOptions::with_font_files(["/path/NotoSansCJKsc-Regular.otf"])` 补，再用 `diagram.missing_font_families(&options)` 确认是否有整条字体栈没命中。
+
+## 6. 在终端看图
+
+`render_mermaid_ascii` 在 `0.3.0` 就有，不需要额外 feature：
+
+```rust
+use nsh_mermaid::{AsciiRenderOptions, render_mermaid_ascii};
+
+let text = render_mermaid_ascii(source, &AsciiRenderOptions::default())?;
+println!("{text}");
+```
+
+`AsciiRenderOptions::default()` 是 Unicode 线框；`.use_ascii(true)` 换成纯 ASCII，`.color_mode(ColorMode::TrueColor)` 加颜色。终端渲染器支持流程图、状态图、时序图、类图、ER 图、饼图、甘特图、思维导图和 XY 图，其它类型会直接报错而不是画半张。
+
+## 7. 不想装 Rust 依赖时
+
+`render` 子命令和 `--help` 是开发版（以及 `0.4.0` 起）的能力，发布包里有：
+
+
+发布包里带一个零依赖的命令行工具，stdin 进、文件出：
+
+```sh
+nsh-mermaid-cli render diagram.mmd -o diagram.svg
+nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2
+nsh-mermaid-cli render diagram.mmd --format unicode
+```
+
+下载地址和按平台解压的命令见 README 的「下载命令行工具」。
+
+## 用开发版
+
+`main` 上有还没发布到标签的接口（流式显示、`fit`、PNG 字体、CLI `--help` / `--format` / `--theme`）。试用时把依赖换成：
+
+```toml
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
+```
+
+接口在 `0.4.0` 标签发布前不保证兼容；`0.4.0` 把 `MermaidViewProps` 的字段从 23 个扩到 31 个，逐字段写结构体字面量的代码需要补 `..Default::default()`，迁移示例见 README。
+
+## 遇到问题
+
+- **duplicate key**　检查 `[dependencies]` 下是否同时写了两条 `nsh-mermaid`。
+- **找不到 `to_png`**　`png` feature 没开，或依赖写成了 `default-features = false` 却没带 `png`。
+- **中文显示为方框**　先确认 SVG 文本中包含中文，再检查查看器 / 光栅化器可用的中文字体；PNG 用 `missing_font_families` 或 `--font-file`。
+- **解析失败**　输入文件只放 Mermaid 源码，去掉 Markdown 的起止围栏和语言标记；需要行列号时用 `diagnose(source)`，它只在你写的原文能映射时才给位置。

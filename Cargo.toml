@@ -1,13 +1,15 @@
 [package]
 name = "nsh-mermaid"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
+# `slice::as_chunks` (used by the Base64 encoder) and let-chains need 1.88.
+rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/2fa0/nsh-mermaid"
 readme = "README.md"
-exclude = [".github/", "examples/"]
-description = "Native Mermaid diagram rendering for Native Shell (NSH) powered by Merman — zero WebView, zero Node.js."
-keywords = ["nsh", "nshm", "mermaid", "diagram", "svg"]
+exclude = ["/.github/", "/examples/demo/"]
+description = "Render Mermaid diagrams to SVG, PNG or terminal text in Rust. No browser or Node.js required. Includes a CLI and Native Shell components."
+keywords = ["mermaid", "diagram", "svg", "cli", "nsh"]
 categories = ["gui", "rendering", "visualization"]
 
 [features]
@@ -21,9 +23,13 @@ cli = ["dep:serde"]
 # Enable PNG export through resvg (adds a rasterizer and font stack to the build).
 png = ["dep:resvg"]
 
+[[example]]
+name = "png"
+required-features = ["png"]
+
 [[bin]]
 name = "nsh-mermaid-cli"
-path = "src/bin/nsh-mermaid-cli.rs"
+path = "src/bin/nsh-mermaid-cli/main.rs"
 required-features = ["cli"]
 
 [dependencies]
@@ -31,7 +37,7 @@ merman = { version = "0.12.4", features = ["ascii"] }
 nsh-core = { version = "0.9", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 resvg = { version = "0.51", optional = true, default-features = false, features = ["text", "system-fonts"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 quick-xml = "0.42"
 svgtypes = "0.16"
 

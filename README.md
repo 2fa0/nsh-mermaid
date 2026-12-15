@@ -2,7 +2,7 @@
 
 # nsh-mermaid
 
-**纯 Rust 原生 Mermaid 图表渲染引擎——零 WebView、零无头浏览器、零 Node.js**
+**用纯 Rust 把 Mermaid 渲染成 SVG、PNG 或终端文本——零 WebView、零无头浏览器、零 Node.js**
 
 专为 [Native Shell (NSH)](https://nsh.dev/) 构建，同时可作为纯 Rust 无头库、终端 Unicode / ASCII 渲染器或独立 JSON / NDJSON CLI Worker 使用。<br/>
 底层基于 [Merman](https://github.com/Latias94/merman)（`0.12.4`），内置受 [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid) 启发的双色主题派生引擎。
@@ -13,13 +13,57 @@
 
 **简体中文** · [English](README.en.md)
 
-[核心特性](#核心特性) · [渲染画廊](#渲染画廊) · [内置主题](#内置主题) · [安装](#安装) · [使用方式](#使用方式) · [开发与测试](#开发与测试)
+[30 秒上手](#30-秒上手) · [核心特性](#核心特性) · [渲染画廊](#渲染画廊) · [与-Merman-的关系](#与-merman-的关系) · [内置主题](#内置主题) · [安装](#安装) · [使用方式](#使用方式) · [下载命令行工具](#下载命令行工具) · [开发与测试](#开发与测试)
 
 <br/>
 
 ![nsh-mermaid 浅色主题、深色主题与终端 ASCII 渲染预览](assets/preview.png)
 
 </div>
+
+---
+
+## 30 秒上手
+
+需要 **Rust 1.88+**（无需 NSH、Node.js 或浏览器），调用后返回 `RenderedDiagram { svg, data_uri, width, height }`；如需导出 PNG，启用 `png` feature。
+
+```toml
+# Cargo.toml —— 纯 Rust 无头引擎，不依赖 NSH
+[dependencies]
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast"] }
+```
+
+```rust
+// src/main.rs —— 完整可运行：渲染、写文件、错误往上抛
+use nsh_mermaid::{RenderOptions, render_mermaid};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let diagram = render_mermaid(
+        "flowchart LR\n  A[输入] --> B[渲染] --> C[完成]",
+        &RenderOptions::default(),
+    )?;
+    std::fs::write("diagram.svg", &diagram.svg)?;
+    println!("wrote diagram.svg ({} x {} points)", diagram.width, diagram.height);
+    Ok(())
+}
+```
+
+```sh
+cargo run
+open diagram.svg          # Windows: start diagram.svg
+```
+
+更完整的走查（PNG、终端输出、常见问题）见 [Rust 快速开始](docs/quickstart-rust.md)。
+
+### 按场景选择
+
+| 我想做什么 | 入口 / 命令 | 所需配置 |
+| --- | --- | --- |
+| 在 Rust 服务里画图 | 上面那段程序 | `default-features = false, features = ["fast"]` |
+| 在 NSH 原生界面显示图表 | [TSX 组件](#1-nsh-tsx-组件) / [`mermaid_view()`](#2-nsh-rust-组件) | 默认 `nsh, fast`（支持 `streaming`、`fit`） |
+| 在终端里预览图表 | `nsh-mermaid-cli render diagram.mmd --format unicode` | 预编译 CLI 或 `features = ["fast", "cli"]` |
+| 在 Python / Go 等语言调用 | [JSON 单次或 NDJSON Worker](#5-独立-json--ndjson-命令行工具nsh-mermaid-cli) | 预编译 CLI 或 `features = ["fast", "cli"]` |
+| 把图表导出为 PNG | `nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2` | 启用 `png` feature（或使用官方 Release 包） |
 
 ---
 
@@ -37,7 +81,7 @@
 | **全图表分类色板重着色** | 由 `accent` 自动派生分类色板用于 pie、Git、journey、Gantt、quadrant、XY chart、timeline 与 C4，并借助 `quick-xml` 替换 Journey / C4 等内置硬编码配色（保留源码手写色值）。 |
 | **多种接入方式** | 同时提供 NSH TSX `<MermaidDiagram />`、NSH Rust `mermaid_view()`、零 NSH 依赖纯 Rust 无头库、终端 Unicode / ASCII 渲染器及独立 CLI `nsh-mermaid-cli`。 |
 | **流式接入** | `streaming` + `streamId` 让还没写完的半截源码保留上一张有效的图（不再闪错误），`debounceMs` 合并每秒几十次的更新；`fit="contain"` 在窄窗口等比缩小。 |
-| **可退出位图** | 可选 `png` feature：`RenderedDiagram::to_png(scale)` 用 resvg 栅格化最终 SVG，主题、透明背景与留白和预览一致；CLI 可用 `render -o *.png` 直接出图。 |
+| **可导出 PNG** | 可选 `png` feature：`RenderedDiagram::to_png(scale)` 用 resvg 栅格化最终 SVG，主题、透明背景与留白和预览一致；CLI 可用 `render -o *.png` 直接出图。 |
 | **覆盖生产细节** | NSH 内 `theme="auto"` 自动响应浅色 / 深色切换；覆盖 Mermaid v12 的 34 类图表；支持流程图引号规范化、失败重试式 XML / HTML 实体解码、类型化 SVG 样式覆写及 64 项配置感知 LRU 缓存。 |
 
 ---
@@ -64,6 +108,44 @@
 
 ---
 
+## 同一张图，三种输出
+
+源文件 `diagram.mmd` 只写一次，三种输出用同一套解析、主题和留白：
+
+```mermaid
+flowchart LR
+  输入 --> 渲染 --> 完成
+```
+
+```sh
+# SVG：默认不覆盖已存在的文件
+nsh-mermaid-cli render diagram.mmd -o diagram.svg
+# PNG：需要 png feature，2 倍分辨率，缺失字体时会提示
+nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2
+# 终端：重定向时默认无 ANSI；要颜色加 --color truecolor
+nsh-mermaid-cli render diagram.mmd --format unicode
+```
+
+```text
+┌──────┐     ┌──────┐     ┌──────┐
+│ 输入 ├────►│ 渲染 ├────►│ 完成 │
+└──────┘     └──────┘     └──────┘
+```
+
+同一份源码在 Rust 里是 `render_mermaid`（SVG / PNG）或 `render_mermaid_ascii`（终端），输出与命令行逐像素一致，因为两边走的是同一条管线。
+
+## 与 Merman 的关系
+
+`nsh-mermaid` 不是另一个 Mermaid 解析器，而是围绕 [Merman](https://github.com/Latias94/merman) 的一层接入：
+
+| 谁 | 负责什么 |
+| --- | --- |
+| Merman | Mermaid 语法解析、布局、SVG 结构、终端 ASCII 渲染内核 |
+| `nsh-mermaid` | 源码预处理（引号规范化、实体解码、图表类型识别）、主题与双色派生、SVG 后处理（resvg 安全化、样式覆盖、留白）、渲染缓存与流式显示状态、NSH 组件、PNG 导出、CLI |
+| 你的宿主 | 决定在哪儿显示、什么时候重新渲染、输出写到哪 |
+
+需要这层的原因：官方 Mermaid 的默认输出依赖浏览器（`foreignObject`、CSS 变量、`color-mix()`），而 `nsh-mermaid` 产出的是 resvg / 原生 `<Image>` 能直接光栅化的 SVG，并把主题、导出和流式体验收敛到一套 API。只需要"给字符串、拿 SVG"的话，直接用 Merman 也可以。
+
 ## 内置主题
 
 内置 15 套精选主题，另有自动跟随系统外观的 `auto`，以及兼容旧用法的 5 套经典 Mermaid 预设（`default`、`dark`、`forest`、`neutral`、`base`）：
@@ -84,10 +166,33 @@
 
 ## 安装
 
+### 无头 Rust（推荐先试）
+
+通过 Git 标签引入（不拉取 NSH 运行时）：
+
+```toml
+[dependencies]
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast"] }
+```
+
+或从 crates.io 引入（发布后可用）：
+
+```toml
+[dependencies]
+nsh-mermaid = { version = "0.4", default-features = false, features = ["fast"] }
+```
+
 ### NSH 应用（`nsh.json`）
 
 ```bash
-nsh add github:2fa0/nsh-mermaid@0.3.0
+nsh add github:2fa0/nsh-mermaid@0.4.0
+```
+
+需要原生组件时用默认 feature，`MermaidView` / `mermaid_view()` 与 `theme="auto"` 都在里面：
+
+```toml
+[dependencies]
+nsh-mermaid = { version = "0.4" }            # 默认 ["nsh", "fast"]
 ```
 
 或在 `nsh.json` 中引用本地路径：
@@ -98,22 +203,6 @@ nsh add github:2fa0/nsh-mermaid@0.3.0
     "nsh-mermaid": { "path": "../nsh-mermaid" }
   }
 }
-```
-
-### Rust Crate（`Cargo.toml`）
-
-```toml
-# 包含 NSH 原生组件绑定（默认启用 ["nsh", "fast"]）
-nsh-mermaid = "0.3"
-
-# 纯 Rust 无头引擎 + 终端 ASCII 渲染器（零 NSH 运行时依赖）
-nsh-mermaid = { version = "0.3", default-features = false, features = ["fast"] }
-```
-
-也可直接通过 Git 依赖拉取最新 `main` 分支：
-
-```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", default-features = false, features = ["fast"] }
 ```
 
 ### Feature 说明
@@ -128,6 +217,19 @@ nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", default-features = 
 ---
 
 ## 使用方式
+
+### 各入口的默认值
+
+同一份显式配置在任何入口都会得到同样的颜色和尺寸（`tests/config_contract.rs` 守着这条）。默认值不同是有意的：
+
+| 入口 | 主题默认 | 透明默认 |
+| --- | --- | --- |
+| `render_mermaid`（Rust 无头） | `MermaidTheme::Auto`，没有宿主外观信号时按浅色解析 | `false`，带底色 |
+| `<MermaidDiagram>`（TSX） | `theme="auto"`，跟随 `colorScheme()` | `true`，透明 |
+| `mermaid_view()`（NSH Rust） | `auto` | `true` |
+| CLI JSON 与 `render` | `default` | `false`，请求里 `transparent:true` 或参数 `--transparent` 打开 |
+
+注意 `with_overrides` 与 `mono()` 的区别：前者替换当前主题的指定色槽，其余槽位仍来自主题；后者用 bg / fg 派生整套配色并把主题切到 `base`。
 
 ### 1. NSH TSX 组件
 
@@ -164,13 +266,27 @@ export function MonoDiagram() {
   );
 }
 
-// 生成中：还没写完的源码保留上一张有效的图，150 ms 静默后才提交
-export function StreamingCard({ code, isGenerating, blockId }) {
+// 生成中：还没写完的源码保留上一张有效的图
+// 每次改动的静默期默认 150 ms；持续输入时最多每 600 ms 提交一次预览。
+// 提交上限取 600 ms 与 debounceMs 中较大者，所以 debounceMs={1000} 会变成约每秒提交一次。
+// streamVersion 在每次写入 code 时递增：两条消息正文相同时，组件靠它区分"同一张图"和"正文还没到"。
+export function StreamingCard({
+  code,
+  isGenerating,
+  blockId,
+  revision,
+}: {
+  code: string;
+  isGenerating: boolean;
+  blockId: string;
+  revision: number;
+}) {
   return (
     <MermaidDiagram
       code={code}
       streaming={isGenerating}
       streamId={blockId}
+      streamVersion={revision}
       debounceMs={150}
     />
   );
@@ -200,6 +316,7 @@ fn diagram_card() -> impl IntoElement {
     )
 }
 ```
+
 
 ### 3. 纯 Rust 无头引擎（SVG 与 Data URI）
 
@@ -233,11 +350,10 @@ let custom = render_mermaid(
 )?;
 ```
 
-- 启用 `png` feature 后可把最终 SVG 栅格化（主题、透明背景、样式覆写与留白都和预览一致）：`rendered.to_png(2.0)?`，写文件的路径由调用方决定。
-- 解析失败时 `diagnose(source)` 返回引擎的结构化诊断（错误码、可映射时的行列），不必解析错误字符串；`RenderError` 枚举本身没有变化。
+- 启用 `png` feature 后可把最终 SVG 栅格化（主题、透明背景、样式覆写与留白均与预览一致）：`rendered.to_png(2.0)?`，如需自定义字体可用 `PngOptions::with_font_files`。
+- 解析失败时可用 `diagnose(source)` 获取结构化诊断（错误码与可映射时的行列位置），不必解析错误字符串。
 - 使用 `with_overrides` 可按字段覆盖解析后的预设配色；使用 `colors` 或 `mono` 可设置独立配色。
 - 在 Rust 中可通过 `from_shiki_theme(&shiki_theme)`、在 TSX 中可通过 `fromShikiTheme(theme)` 直接从 Shiki / VS Code TextMate 主题提取配色。
-- 原有的 `nsh_mermaid::engine` 导入路径仍可使用；若对原有五个 `MermaidTheme` 变体做了穷尽匹配，升级时请处理新增主题或增加兜底分支。
 
 ### 4. 终端 ASCII / Unicode 渲染
 
@@ -262,7 +378,10 @@ println!("{ascii}");
 可直接从 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 下载 macOS（Apple Silicon / Intel）、Linux（x86_64 / arm64）和 Windows（x86_64）预编译二进制文件，或自行从源码编译（零 NSH 依赖），方便 Go、Python、Node.js、Swift 等语言通过标准输入输出调用：
 
 ```bash
+# 只要 JSON / SVG
 cargo build --release --no-default-features --features "fast,cli" --bin nsh-mermaid-cli
+# 需要 PNG 输出（render -o *.png）
+cargo build --release --no-default-features --features "fast,cli,png" --bin nsh-mermaid-cli
 ```
 
 单次模式（从标准输入读取单个 JSON 对象）：
@@ -284,20 +403,74 @@ echo '{"code":"flowchart LR\nA-->B","theme":"tokyo-night","transparent":true}' \
 {"ok":true,"dataUri":"data:image/svg+xml;base64,...","width":182.0,"height":74.0}
 ```
 
-也可以直接把 Mermaid 文件转成图片（PNG 需要带 `png` feature 构建；默认不覆盖已有文件，未知参数会报错退出而不是退回 stdin 等待）：
+文件模式（PNG 需要带 `png` feature 构建）：
 
 ```bash
-nsh-mermaid-cli render diagram.mmd -o diagram.svg
-nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2
+nsh-mermaid-cli --help                                  # 用法、当前构建支持的格式、示例
+nsh-mermaid-cli render --help
+nsh-mermaid-cli render diagram.mmd -o diagram.svg       # 格式取自扩展名
+nsh-mermaid-cli render - --format svg < diagram.mmd > out.svg   # 管道：源码进、SVG 出
+nsh-mermaid-cli render diagram.mmd --format unicode      # 终端预览，默认无 ANSI
+nsh-mermaid-cli render diagram.mmd -o dark.png --theme tokyo-night --transparent --scale 2
+nsh-mermaid-cli render diagram.mmd -o cjk.png --font-file /path/NotoSansCJKsc-Regular.otf
 ```
 
-请求里加 `"strict": true` 可让配置错误显式失败：拼错主题返回 `ok:false` 与 `errorCode:"unknown_theme"`，解析失败带稳定错误码，位置只在能映射回你写的原文时才给 `line` / `column`。不加 `strict` 时响应与 0.3.0 完全一致。
+**参数与行为约束**：
+- `--format` 与 `-o` 的扩展名冲突会报错；已有输出文件一律不覆盖。
+- `--scale` 与 `--font-file` 仅对 PNG 生效（对 SVG 传 `--scale` 也会报错）；`--color` 仅对终端输出生效；PNG 字体栈全部未命中时会在 `stderr` 提示。
+- 未知主题与未知参数在读取 stdin 前即返回退出码 `2`（`0` 成功，`1` 渲染或 IO 失败，`2` 用法错误）。
+
+**JSON `strict` 模式**：请求中传入 `"strict": true` 可让配置错误显式失败——拼错主题返回 `ok:false` 与 `errorCode:"unknown_theme"`，解析失败附带稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。默认模式下宽松解析，无法反序列化（如缺少 `code` 或 JSON 损坏）时返回 `ok:false` 与 `errorCode:"invalid_json"`。
+
 
 ---
+
+## 下载命令行工具
+
+每个发布压缩包里都有可执行文件、`sample.mmd`、`README.md`、`compatibility.md` 和 `USAGE.txt`（`--help` 的输出）。按系统选包：
+
+| 系统 | 架构 | 压缩包 |
+| --- | --- | --- |
+| macOS | Apple Silicon | `nsh-mermaid-cli-aarch64-apple-darwin.tar.gz` |
+| macOS | Intel | `nsh-mermaid-cli-x86_64-apple-darwin.tar.gz` |
+| Linux | x86_64 | `nsh-mermaid-cli-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux | arm64 | `nsh-mermaid-cli-aarch64-unknown-linux-gnu.tar.gz` |
+| Windows | x86_64 | `nsh-mermaid-cli-x86_64-pc-windows-msvc.zip` |
+
+```bash
+# macOS / Linux
+tar -xzf nsh-mermaid-cli-aarch64-apple-darwin.tar.gz
+cd nsh-mermaid-cli-aarch64-apple-darwin
+./nsh-mermaid-cli --help
+./nsh-mermaid-cli render sample.mmd -o sample.svg
+./nsh-mermaid-cli render sample.mmd -o sample.png --scale 2
+```
+
+```powershell
+# Windows (PowerShell)
+Expand-Archive nsh-mermaid-cli-x86_64-pc-windows-msvc.zip
+cd nsh-mermaid-cli-x86_64-pc-windows-msvc
+.\nsh-mermaid-cli.exe --help
+.\nsh-mermaid-cli.exe render sample.mmd -o sample.svg
+```
+
+`sample.svg` 已存在时命令会失败而不是覆盖：删掉它或换个输出路径再跑。
+
+---
+
+
 
 ## 开发与测试
 
 ```bash
+# 文档测试：首页示例会真的渲染并断言 SVG / 主题 / 终端输出
+cargo test --doc
+
+# 三个可运行示例
+cargo run --example svg -- diagram.svg
+cargo run --example terminal
+cargo run --features png --example png -- diagram.png
+
 # 运行纯 Rust 引擎、主题、SVG 样式、resvg 兼容性与 ASCII 测试（无需 NSH 宿主）
 cargo test --no-default-features
 
@@ -307,8 +480,8 @@ cargo test --no-default-features --features fast,cli,png
 # 运行包含 NSH 绑定的完整测试套件
 cargo test
 
-# 构建独立命令行工具
-cargo build --no-default-features --features "fast,cli" --bin nsh-mermaid-cli
+# 构建独立命令行工具（要 PNG 输出就加上 png，见下面 CLI 一节）
+cargo build --no-default-features --features "fast,cli,png" --bin nsh-mermaid-cli
 
 # 运行 macOS 交互式 NSH 示例应用
 cd examples/demo
