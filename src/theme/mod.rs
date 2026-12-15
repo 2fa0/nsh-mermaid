@@ -1,7 +1,7 @@
 //! `beautiful-mermaid`–inspired theming subsystem:
 //! - [`color`]: pure-Rust sRGB hex parsing, luminance detection, and color mixing
 //! - [`presets`]: 15 curated `beautiful-mermaid` themes + 5 classic Mermaid themes
-//! - [`shiki`]: VS Code / Shiki theme color extraction (`from_shiki_theme`)
+//! - [`shiki`]: VS Code / Shiki theme color extraction (`from_shiki_theme`, `from_shiki_theme_json`)
 //! - [`directive`]: Mermaid `%%{init: ...}%%` serialization and frontmatter-safe injection
 
 pub mod color;
@@ -9,9 +9,12 @@ pub mod directive;
 pub mod presets;
 pub mod shiki;
 
-pub use color::{is_dark_hex, mix_hex, normalize_hex, parse_hex_rgb};
+pub use color::{
+    is_dark_hex, mix_hex, normalize_hex, normalize_hex_or_strip_alpha, parse_hex_rgb,
+    parse_hex_rgba,
+};
 pub use presets::MermaidTheme;
-pub use shiki::{ShikiTheme, ShikiTokenColor, from_shiki_theme};
+pub use shiki::{ShikiTheme, ShikiTokenColor, from_shiki_theme, from_shiki_theme_json};
 
 /// sRGB mixing weights matching `beautiful-mermaid/src/theme.ts`'s `MIX` table.
 pub mod mix {
@@ -94,47 +97,35 @@ impl DiagramColors {
     /// Resolves all derived colors using pure-Rust sRGB mixing (matching `beautiful-mermaid`'s
     /// `color-mix(in srgb, ...)` derivation table so `resvg` renders identically without CSS vars).
     pub fn resolve(&self) -> ResolvedPalette {
-        let bg = normalize_hex(&self.bg).unwrap_or_else(|| "#ffffff".to_string());
-        let fg = normalize_hex(&self.fg).unwrap_or_else(|| "#27272a".to_string());
+        let bg = normalize_hex_or_strip_alpha(&self.bg, "#ffffff")
+            .unwrap_or_else(|| "#ffffff".to_string());
+        let fg =
+            normalize_hex_or_strip_alpha(&self.fg, &bg).unwrap_or_else(|| "#27272a".to_string());
 
-        let text_sec = self
-            .muted
-            .as_deref()
-            .and_then(normalize_hex)
-            .unwrap_or_else(|| mix_hex(&fg, &bg, mix::TEXT_SEC));
-        let text_muted = self
-            .muted
-            .as_deref()
-            .and_then(normalize_hex)
+        // Optional slots accept the 8-digit hex a VS Code theme ships for its selection color;
+        // the alpha is composited over the canvas so `resvg` still gets a solid color.
+        let alpha_aware =
+            |raw: Option<&str>| raw.and_then(|value| normalize_hex_or_strip_alpha(value, &bg));
+
+        let text_sec =
+            alpha_aware(self.muted.as_deref()).unwrap_or_else(|| mix_hex(&fg, &bg, mix::TEXT_SEC));
+        let text_muted = alpha_aware(self.muted.as_deref())
             .unwrap_or_else(|| mix_hex(&fg, &bg, mix::TEXT_MUTED));
         let text_faint = mix_hex(&fg, &bg, mix::TEXT_FAINT);
 
-        let line = self
-            .line
-            .as_deref()
-            .and_then(normalize_hex)
-            .unwrap_or_else(|| mix_hex(&fg, &bg, mix::LINE));
-        let accent = self
-            .accent
-            .as_deref()
-            .and_then(normalize_hex)
-            .unwrap_or_else(|| mix_hex(&fg, &bg, mix::ARROW));
-        let surface = self
-            .surface
-            .as_deref()
-            .and_then(normalize_hex)
+        let line =
+            alpha_aware(self.line.as_deref()).unwrap_or_else(|| mix_hex(&fg, &bg, mix::LINE));
+        let accent =
+            alpha_aware(self.accent.as_deref()).unwrap_or_else(|| mix_hex(&fg, &bg, mix::ARROW));
+        let surface = alpha_aware(self.surface.as_deref())
             .unwrap_or_else(|| mix_hex(&fg, &bg, mix::NODE_FILL));
         let group_header = mix_hex(&fg, &bg, mix::GROUP_HEADER);
         let inner_stroke = mix_hex(&fg, &bg, mix::INNER_STROKE);
-        let border = self
-            .border
-            .as_deref()
-            .and_then(normalize_hex)
+        let border = alpha_aware(self.border.as_deref())
             .unwrap_or_else(|| mix_hex(&fg, &bg, mix::NODE_STROKE));
         let key_badge = mix_hex(&fg, &bg, mix::KEY_BADGE);
 
         let dark_mode = is_dark_hex(&bg);
-
         ResolvedPalette {
             bg,
             fg,

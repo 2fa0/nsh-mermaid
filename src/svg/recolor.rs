@@ -67,7 +67,7 @@ pub(crate) fn recolor_family_defaults(
 /// `classDef` / `class` / `style` / `linkStyle` statements. Everything else — comments, node
 /// text, task descriptions — merely contains characters, and a hex string there must not switch
 /// off recoloring of a family's stock palette.
-fn color_declarations(source: &str) -> String {
+pub(crate) fn color_declarations(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut in_frontmatter = false;
     let mut in_directive = false;
@@ -101,21 +101,30 @@ fn color_declarations(source: &str) -> String {
             continue;
         }
 
-        let lower = trimmed.to_ascii_lowercase();
-        let keyword = lower
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(':');
-        // `classDef` / `style` / `linkStyle`, plus family-specific statements such as C4's
-        // `UpdateElementStyle(…)`; a task line (`foo: 3: …`) or a node (`A[label]`) is not one.
-        let declares = matches!(
-            keyword,
-            "classdef" | "class" | "style" | "linkstyle" | "theme" | "themevariables"
-        ) || keyword.contains("style");
-        if declares {
-            out.push_str(line);
-            out.push('\n');
+        // Mermaid accepts several statements on one line (`A --> B; style A fill:#f00`), so each
+        // `;`-separated statement is checked on its own. Only the statements are kept, never the
+        // node or edge text around them.
+        for statement in trimmed.split(';') {
+            let statement = statement.trim();
+            if statement.is_empty() {
+                continue;
+            }
+            let lower = statement.to_ascii_lowercase();
+            let keyword = lower
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(':');
+            // `classDef` / `style` / `linkStyle`, plus family-specific statements such as C4's
+            // `UpdateElementStyle(…)`; a task line (`foo: 3: …`) or a node (`A[label]`) is not one.
+            let declares = matches!(
+                keyword,
+                "classdef" | "class" | "style" | "linkstyle" | "theme" | "themevariables"
+            ) || keyword.contains("style");
+            if declares {
+                out.push_str(statement);
+                out.push('\n');
+            }
         }
     }
     out
