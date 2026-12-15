@@ -39,8 +39,24 @@ pub struct Diagnostic {
 /// * A source that only fails after entity decoding is not a failure at all (the engine
 ///   succeeds), so no diagnostic is returned for it.
 pub fn diagnose(source: &str) -> Option<Diagnostic> {
+    let control = OperationControl::new().with_deadline(crate::options::DEFAULT_TIMEOUT);
+    diagnose_with_control(source, &control)
+}
+
+/// [`diagnose`] under a caller's own control.
+///
+/// A diagnostic belongs to the render that failed, so it must share that render's fate: the
+/// same cancellation (nobody is waiting for the answer any more) and the same deadline (the
+/// budget was already spent on the render, not restarted here). A view that calls this with the
+/// control of an in-flight render therefore stops diagnosing the moment that render is
+/// superseded or unmounted.
+pub fn diagnose_with_control(source: &str, control: &OperationControl) -> Option<Diagnostic> {
+    if control.is_cancelled() {
+        return None;
+    }
+
     let trimmed = source.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.len() > crate::options::DEFAULT_MAX_SOURCE_BYTES {
         return None;
     }
 
@@ -51,9 +67,9 @@ pub fn diagnose(source: &str) -> Option<Diagnostic> {
     let input = parse_input(source)?;
     let renderer = crate::engine::renderer();
 
-    let error = prepare_error(renderer, input.first())?;
+    let error = prepare_error(renderer, input.first(), control)?;
     if let Some(decoded) = input.second()
-        && prepare_error(renderer, decoded).is_none()
+        && prepare_error(renderer, decoded, control).is_none()
     {
         // The decoded form parses, so the render path succeeds: there is no error to explain.
         return None;
@@ -85,9 +101,13 @@ pub fn diagnose(source: &str) -> Option<Diagnostic> {
 }
 
 /// The engine's own parse error for `text`, if it has one.
-fn prepare_error(renderer: &merman::Renderer, text: &str) -> Option<merman::RenderError> {
+fn prepare_error(
+    renderer: &merman::Renderer,
+    text: &str,
+    control: &OperationControl,
+) -> Option<merman::RenderError> {
     renderer
-        .prepare_source(PrepareSourceRequest::new(text, OperationControl::new()))
+        .prepare_source(PrepareSourceRequest::new(text, control.clone()))
         .err()
 }
 
@@ -140,6 +160,31 @@ mod tests {
     #[test]
     fn empty_source_has_no_engine_diagnostic() {
         assert_eq!(diagnose("   \n"), None);
+    }
+
+    /// A diagnostic is only ever wanted by the render that asked for it: once that render is
+    /// cancelled, no parse runs for it at all.
+    #[test]
+    fn a_cancelled_control_stops_the_diagnostic() {
+        let cancelled = OperationControl::new();
+        cancelled.cancel();
+        assert_eq!(
+            diagnose_with_control("flowchart LR\n  A[broken\n", &cancelled),
+            None
+        );
+
+        let live = OperationControl::new();
+        assert!(
+            diagnose_with_control("flowchart LR\n  A[broken\n", &live).is_some(),
+            "the same source still reports a diagnostic while the render is alive"
+        );
+    }
+
+    #[test]
+    fn oversized_source_is_skipped_without_parsing() {
+        let mut oversized = String::from("flowchart LR\n  A[broken\n");
+        oversized.push_str(&"x".repeat(crate::options::DEFAULT_MAX_SOURCE_BYTES));
+        assert_eq!(diagnose(&oversized), None);
     }
 
     /// Leading blank lines move the line, never the column: the parse still starts at the

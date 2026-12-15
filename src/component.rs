@@ -6,6 +6,7 @@ use nsh_core::prelude::*;
 use nsh_core::{JsonValue, element::Callback};
 
 use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
+use crate::diagnostic::Diagnostic;
 use crate::engine::{self, OperationControl, RenderedDiagram, cached_mermaid};
 use crate::error::RenderError;
 use crate::layout::{DisplayBounds, display_size};
@@ -122,7 +123,7 @@ impl JsValue for MermaidRenderReport {
 
 impl JsValue for MermaidErrorReport {
     fn ts_type(_types: &mut TsTypes) -> String {
-        "(event: { message: string; code?: string; help?: string; line?: number; column?: number }) => void"
+        "(event: { message: string; parserMessage?: string; code?: string; help?: string; line?: number; column?: number }) => void"
             .into()
     }
 
@@ -165,11 +166,34 @@ impl Reporter {
     /// Reports a failure the view is showing, with the parser's own diagnostic when it has
     /// one. Only then: while streaming, a half-written source that does not parse keeps the
     /// previous diagram and is not an error the host should show.
-    fn failed(&self, source: &str, error: &RenderError) {
+    fn failed(&self, error: &RenderError, diagnostic: Option<&Diagnostic>) {
         let Some(report) = &self.failed else {
             return;
         };
-        report.callback.post(error_event(source, error));
+        report
+            .callback
+            .post(error_event_with_diagnostic(error, diagnostic));
+    }
+}
+
+/// Runs the parser diagnostic for a failure the view is about to show, and only for that.
+///
+/// A streaming failure is not an error the view shows: a half-written source keeps the previous
+/// diagram, so a diagnostic computed here would be thrown away. Empty input, oversized sources
+/// and cancelled or timed-out renders have nothing to diagnose either. What is left runs under
+/// the control of the render that failed, so superseding that render stops the diagnostic with
+/// it instead of spending another parse and another deadline budget.
+fn diagnose_for_error(
+    source: &str,
+    error: &RenderError,
+    streaming: bool,
+    control: &OperationControl,
+) -> Option<Diagnostic> {
+    match error {
+        RenderError::Engine(msg) if !streaming && !msg.starts_with("render cancelled") => {
+            crate::diagnostic::diagnose_with_control(source, control)
+        }
+        _ => None,
     }
 }
 
@@ -181,24 +205,21 @@ fn render_event(diagram: &RenderedDiagram) -> JsonValue {
     })
 }
 
-/// The payload `on_error` reports: the render error, and the parser's own diagnostic when the
-/// failure came from parsing.
-///
-/// The keys are a contract with `tsx/index.tsx`'s `MermaidErrorEvent`; `diagnose` adds only
-/// the ones it has, so a host treats every field but `message` as optional.
-fn error_event(source: &str, error: &RenderError) -> JsonValue {
+/// Builds the `on_error` payload from an already-computed diagnostic so the UI thread never
+/// re-parses the source a second time.
+fn error_event_with_diagnostic(error: &RenderError, diagnostic: Option<&Diagnostic>) -> JsonValue {
     let mut event = serde_json::Map::new();
     event.insert("message".to_owned(), JsonValue::String(error.to_string()));
-    if let Some(diagnostic) = crate::diagnostic::diagnose(source) {
+    if let Some(diagnostic) = diagnostic {
         event.insert(
             "parserMessage".to_owned(),
-            JsonValue::String(diagnostic.message),
+            JsonValue::String(diagnostic.message.clone()),
         );
-        if let Some(code) = diagnostic.code {
-            event.insert("code".to_owned(), JsonValue::String(code));
+        if let Some(code) = &diagnostic.code {
+            event.insert("code".to_owned(), JsonValue::String(code.clone()));
         }
-        if let Some(help) = diagnostic.help {
-            event.insert("help".to_owned(), JsonValue::String(help));
+        if let Some(help) = &diagnostic.help {
+            event.insert("help".to_owned(), JsonValue::String(help.clone()));
         }
         if let Some(line) = diagnostic.line {
             event.insert("line".to_owned(), JsonValue::from(line));
@@ -210,21 +231,48 @@ fn error_event(source: &str, error: &RenderError) -> JsonValue {
     JsonValue::Object(event)
 }
 
+/// The payload `on_error` reports: the render error, and the parser's own diagnostic when the
+/// failure came from parsing.
+///
+/// The keys are a contract with `tsx/index.tsx`'s `MermaidErrorEvent`; `diagnose` adds only
+/// the ones it has, so a host treats every field but `message` as optional.
+#[cfg(test)]
+fn error_event(source: &str, error: &RenderError) -> JsonValue {
+    let diagnostic = diagnose_for_error(source, error, false, &OperationControl::new());
+    error_event_with_diagnostic(error, diagnostic.as_ref())
+}
+
+/// Reactive handles a background render writes back into on the engine thread.
+#[derive(Clone, Copy)]
+struct RenderTarget {
+    state: Stored<ViewState>,
+    rendered: Signal<ViewContent>,
+    last_diagnostic: Stored<Option<Diagnostic>>,
+    request: Stored<Seq>,
+    reporter: Stored<Reporter>,
+}
+
 /// Everything one render needs: what to draw, for which request, and where to report.
 struct RenderJob {
     seq: u64,
     commit: Commit,
     options: RenderOptions,
-    state: Stored<ViewState>,
-    rendered: Signal<ViewContent>,
-    request: Stored<Seq>,
-    reporter: Reporter,
+    target: RenderTarget,
 }
 
-/// The render a view is waiting for, kept so the next request can stop it.
+/// The render a view is waiting for, kept so the next request or an unmount stops it.
 struct PendingRender {
     control: OperationControl,
-    task: Spawned<()>,
+    task: Option<Spawned<()>>,
+}
+
+impl Drop for PendingRender {
+    fn drop(&mut self) {
+        self.control.cancel();
+        if let Some(task) = self.task.take() {
+            task.cancel();
+        }
+    }
 }
 
 /// The render options a prop update asks for, with `theme = "auto"` resolved against the host's
@@ -276,30 +324,44 @@ fn deliver(
     seq: u64,
     commit: &Commit,
     result: Result<Arc<RenderedDiagram>, RenderError>,
-    state: Stored<ViewState>,
-    rendered: Signal<ViewContent>,
-    request: Stored<Seq>,
-    reporter: &Reporter,
+    diagnostic: Option<Diagnostic>,
+    target: RenderTarget,
 ) {
-    if !request.with(|request| request.is_current(seq)) {
+    if !target.request.with(|request| request.is_current(seq)) {
         return;
     }
-    let content = state.with(|state| state.content(commit, result.clone()));
-    report(reporter, commit, &result, &content);
-    rendered.set(content);
+    let content = target
+        .state
+        .with(|state| state.content(commit, result.clone()));
+    let shown_diagnostic = if matches!(content, ViewContent::Error(_)) {
+        diagnostic
+    } else {
+        None
+    };
+    target
+        .last_diagnostic
+        .with(|slot| *slot = shown_diagnostic.clone());
+    let current_reporter = target.reporter.with(|r| r.clone());
+    report(
+        &current_reporter,
+        &result,
+        &content,
+        shown_diagnostic.as_ref(),
+    );
+    target.rendered.set(content);
 }
 
 /// Tells the host what the view now shows: a diagram it just rendered, or an error it is
 /// showing. A failure that left the previous diagram in place (streaming) is not reported.
 fn report(
     reporter: &Reporter,
-    commit: &Commit,
     result: &Result<Arc<RenderedDiagram>, RenderError>,
     content: &ViewContent,
+    diagnostic: Option<&Diagnostic>,
 ) {
     match content {
         ViewContent::Diagram(diagram) if result.is_ok() => reporter.rendered(diagram),
-        ViewContent::Error(error) => reporter.failed(&commit.code, error),
+        ViewContent::Error(error) => reporter.failed(error, diagnostic),
         _ => {}
     }
 }
@@ -315,31 +377,40 @@ fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
         seq,
         commit,
         options,
-        state,
-        rendered,
-        request,
-        reporter,
+        target,
     } = job;
     let control = engine::control(&options);
     let worker = control.clone();
     let worker_options = options.clone();
     let code = commit.code.clone();
+    let streaming = commit.streaming;
     let task = spawn(async move {
         let joined = blocking(move || {
             let Some(_slot) = render_task::gate().acquire(|| worker.is_cancelled()) else {
-                return Err(engine::RenderError::Engine(
-                    "render cancelled: abandoned while waiting for a render slot".to_owned(),
-                ));
+                return (
+                    Err(engine::RenderError::Engine(
+                        "render cancelled: abandoned while waiting for a render slot".to_owned(),
+                    )),
+                    None,
+                );
             };
-            engine::render_mermaid_shared_controlled(&code, &worker_options, &worker)
+            let result = engine::render_mermaid_shared_controlled(&code, &worker_options, &worker);
+            let diagnostic = result
+                .as_ref()
+                .err()
+                .and_then(|err| diagnose_for_error(&code, err, streaming, &worker));
+            (result, diagnostic)
         })
         .await;
-        let result = joined.unwrap_or_else(|_| {
-            Err(engine::RenderError::Engine(
-                "the render thread stopped without an answer".to_owned(),
-            ))
+        let (result, diagnostic) = joined.unwrap_or_else(|_| {
+            (
+                Err(engine::RenderError::Engine(
+                    "the render thread stopped without an answer".to_owned(),
+                )),
+                None,
+            )
         });
-        deliver(seq, &commit, result, state, rendered, request, &reporter);
+        deliver(seq, &commit, result, diagnostic, target);
     });
     (task, control)
 }
@@ -350,14 +421,15 @@ fn start_render(job: RenderJob) -> (Spawned<()>, OperationControl) {
         seq,
         commit,
         options,
-        state,
-        rendered,
-        request,
-        reporter,
+        target,
     } = job;
     let control = engine::control(&options);
     let result = engine::render_mermaid_shared_controlled(&commit.code, &options, &control);
-    deliver(seq, &commit, result, state, rendered, request, &reporter);
+    let diagnostic = result
+        .as_ref()
+        .err()
+        .and_then(|err| diagnose_for_error(&commit.code, err, commit.streaming, &control));
+    deliver(seq, &commit, result, diagnostic, target);
     (spawn(async {}), control)
 }
 
@@ -527,9 +599,28 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
     }));
 
     // The request the view is on, so a render that finishes late cannot overwrite a newer
-    // one; and the render in flight, so a newer request (or an unmount) can stop it.
+    // one; the render in flight, so a newer request (or an unmount) can stop it; and the
+    // parser diagnostic computed off the UI thread for the current error card.
     let request = stored(Seq::default());
     let pending_render = stored(None::<PendingRender>);
+    let last_diagnostic = stored(None::<Diagnostic>);
+
+    // Keep the latest callbacks in plain state so updating an inline JS function prop never
+    // subscribes the render effect, cancels an in-flight render, or re-fires callbacks.
+    let reporter = stored(Reporter::from_props(&props));
+    let reporter_props = props.clone();
+    effect(move || {
+        let latest = Reporter::from_props(&reporter_props);
+        reporter.with(|slot| *slot = latest);
+    });
+
+    let target = RenderTarget {
+        state,
+        rendered,
+        last_diagnostic,
+        request,
+        reporter,
+    };
 
     // Rendering is the expensive part of a Mermaid view: parsing, layout and SVG generation all
     // happen here. The cache answers most updates synchronously (that is what streaming and
@@ -539,47 +630,47 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
     effect(move || {
         let commit = committed.get();
         let options = view_options(&option_props);
-        let reporter = Reporter::from_props(&option_props);
 
-        // A newer request supersedes the one in flight: stop it at Merman's next checkpoint
-        // rather than letting it finish into a result nobody wants.
+        // Always advance the sequence number, even on synchronous hits or admission errors, so
+        // a racing background render from an earlier request is always dropped.
+        let seq = request.with(Seq::claim);
+
+        // A newer request supersedes the one in flight: dropping `PendingRender` cancels both
+        // the cooperative `OperationControl` and the spawned task.
         pending_render.with(|slot| {
-            if let Some(pending) = slot.take() {
-                pending.control.cancel();
-                pending.task.cancel();
-            }
+            slot.take();
         });
 
         // Fill the gap while the render runs: a new block shows nothing, the same block keeps
         // the diagram it already has.
-        rendered.set(state.with(|state| state.begin(&commit)));
+        let gap = state.with(|state| state.begin(&commit));
+        if state.with(|state| state.is_awaiting_text()) {
+            last_diagnostic.with(|slot| *slot = None);
+            rendered.set(gap);
+            return;
+        }
 
         match cached_mermaid(&commit.code, &options) {
-            Ok(Some(diagram)) => {
-                let result = Ok(diagram);
-                let content = state.with(|state| state.content(&commit, result.clone()));
-                report(&reporter, &commit, &result, &content);
-                rendered.set(content);
-            }
-            Err(error) => {
-                let result = Err(error);
-                let content = state.with(|state| state.content(&commit, result.clone()));
-                report(&reporter, &commit, &result, &content);
-                rendered.set(content);
-            }
             Ok(None) => {
+                rendered.set(gap);
                 let job = RenderJob {
-                    seq: request.with(Seq::claim),
+                    seq,
                     commit,
                     options,
-                    state,
-                    rendered,
-                    request,
-                    reporter,
+                    target,
                 };
                 let (task, control) = start_render(job);
-                pending_render.with(|slot| *slot = Some(PendingRender { control, task }));
+                pending_render.with(|slot| {
+                    *slot = Some(PendingRender {
+                        control,
+                        task: Some(task),
+                    });
+                });
             }
+            // A hit, or an admission failure the caller can see at once: shown on this frame by
+            // the same path a finished background render takes.
+            Ok(Some(diagram)) => deliver(seq, &commit, Ok(diagram), None, target),
+            Err(error) => deliver(seq, &commit, Err(error), None, target),
         }
     });
 
@@ -679,9 +770,9 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
             }
             ViewContent::Placeholder => view().p_3().into_element(),
             ViewContent::Error(err) => {
-                // Only on the failure path, and only while the card is showing: the parser is
-                // asked for a position once per failed render, not once per frame.
-                let diagnostic = crate::diagnostic::diagnose(&committed.get().code);
+                // Use the diagnostic computed off the UI thread when the render failed, so the
+                // reactive thread never re-parses large or timed-out inputs.
+                let diagnostic = last_diagnostic.with(|d| d.clone());
                 let mut message = match &diagnostic {
                     Some(diagnostic) => format!("Mermaid render error: {}", diagnostic.message),
                     None => format!("Mermaid render error: {err}"),
@@ -770,6 +861,61 @@ mod tests {
         );
         assert!(event.get("line").is_none());
         assert!(event.get("code").is_none());
+
+        // Oversized and cancelled renders must not re-parse the source to build a diagnostic.
+        let broken = "flowchart LR\n  A[unclosed";
+        let too_large = error_event(broken, &RenderError::TooLarge("over limit".into()));
+        assert!(too_large.get("line").is_none());
+        assert!(too_large.get("code").is_none());
+        assert!(too_large.get("parserMessage").is_none());
+
+        let cancelled = error_event(
+            broken,
+            &RenderError::Engine("render cancelled: deadline_exceeded".into()),
+        );
+        assert!(cancelled.get("line").is_none());
+        assert!(cancelled.get("code").is_none());
+        assert!(cancelled.get("parserMessage").is_none());
+    }
+
+    #[test]
+    fn dropping_a_pending_render_cancels_its_control() {
+        let control = OperationControl::new();
+        let pending = PendingRender {
+            control: control.clone(),
+            task: None,
+        };
+        assert!(!control.is_cancelled());
+        drop(pending);
+        assert!(control.is_cancelled());
+    }
+
+    /// A source that does not parse is diagnosed only when the view will show the error. While
+    /// streaming it keeps the previous diagram, so the second parse would be wasted work on
+    /// every half-written keystroke.
+    #[test]
+    fn a_streaming_failure_is_not_diagnosed() {
+        const BROKEN: &str = "flowchart LR\n  A[unclosed";
+        let control = OperationControl::new();
+        let error = RenderError::Engine("unclosed bracket".into());
+
+        let shown = diagnose_for_error(BROKEN, &error, false, &control)
+            .expect("a shown failure carries the parser's diagnostic");
+        assert_eq!(shown.line, Some(2), "{shown:?}");
+        assert_eq!(
+            diagnose_for_error(BROKEN, &error, true, &control),
+            None,
+            "a streaming failure is not the view's error to explain"
+        );
+
+        // The render's own cancellation reaches the diagnostic too, so a superseded render does
+        // not keep a parse and its deadline going in the background.
+        control.cancel();
+        assert_eq!(
+            diagnose_for_error(BROKEN, &error, false, &control),
+            None,
+            "a cancelled render stops diagnosing"
+        );
     }
 
     /// One prop update, the way the effect sees it.
@@ -884,5 +1030,70 @@ mod tests {
         // Then revisions decide.
         assert!(!plan_commit("flowchart LR\nA-->B".into(), Some(1), &mut seen).text_changed);
         assert!(plan_commit("flowchart LR\nA-->B".into(), Some(2), &mut seen).text_changed);
+    }
+
+    /// The late result of a superseded request must never reach the screen.
+    ///
+    /// Rendered here instead of raced through a live app: a background render that is
+    /// superseded is cancelled before it can deliver at all, so a real race would prove the
+    /// cancellation and leave the ordering check below untested.
+    mod delivery {
+        use super::*;
+
+        /// A diagram whose width names it, so the screen says which one arrived.
+        fn named(width: f32) -> Arc<RenderedDiagram> {
+            Arc::new(RenderedDiagram {
+                svg: format!("<svg width=\"{width}\"/>"),
+                data_uri: format!("data:image/svg+xml;base64,{width}"),
+                width,
+                height: width / 2.0,
+            })
+        }
+
+        /// Shows the width of the diagram it ended up with: 2 when the newest request wins.
+        #[component]
+        fn OutOfOrder() -> impl IntoElement {
+            let state = stored(ViewState::default());
+            let shown = signal(ViewContent::Placeholder);
+            let request = stored(Seq::default());
+            let target = RenderTarget {
+                state,
+                rendered: shown,
+                last_diagnostic: stored(None::<Diagnostic>),
+                request,
+                reporter: stored(Reporter::default()),
+            };
+
+            let commit = Commit::new("flowchart LR\n  A --> B".to_string(), None, false);
+            let superseded = request.with(Seq::claim);
+            let newest = request.with(Seq::claim);
+            let settled = stored(false);
+            effect(move || {
+                if settled.with(|done| *done) {
+                    return;
+                }
+                settled.with(|done| *done = true);
+                // The newest request commits first; the one it superseded finishes afterwards.
+                deliver(newest, &commit, Ok(named(2.0)), None, target);
+                deliver(superseded, &commit, Ok(named(1.0)), None, target);
+            });
+
+            view().child(dynamic(move || {
+                let width = match shown.get() {
+                    ViewContent::Diagram(diagram) => diagram.width,
+                    _ => 0.0,
+                };
+                text(format!("width:{width}")).into_element()
+            }))
+        }
+
+        #[test]
+        fn a_late_result_never_replaces_the_newest_diagram() {
+            let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<OutOfOrder>());
+            let mut app = nsh_testing::Headless::start(config).expect("the app starts");
+            app.first_render().expect("the first frame mounts");
+            app.wait_for_within("text:width:2", std::time::Duration::from_secs(20))
+                .expect("the newest diagram stays on screen");
+        }
     }
 }
