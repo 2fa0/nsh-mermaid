@@ -1,5 +1,7 @@
+use std::fs::OpenOptions;
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 
 use nsh_mermaid::{MermaidTheme, RenderOptionOverrides, RenderOptions, render_mermaid};
 use serde::{Deserialize, Serialize};
@@ -177,6 +179,26 @@ fn main() {
         return;
     }
 
+    if args.first().is_some_and(|arg| arg == "render") {
+        if args.iter().any(|arg| arg == "--worker") {
+            fail("`render` and `--worker` are different modes; pass one");
+        }
+        match run_render(&args[1..]) {
+            Ok(()) => return,
+            Err(err) => fail(&err),
+        }
+    }
+
+    // Unknown arguments used to fall back to the stdin modes and hang waiting for input.
+    if let Some(unknown) = args
+        .iter()
+        .find(|arg| arg.as_str() != "--worker" && !arg.starts_with("--worker="))
+    {
+        fail(&format!(
+            "unknown argument `{unknown}`\n{USAGE}"
+        ));
+    }
+
     let result = if args.iter().any(|a| a == "--worker") {
         run_worker()
     } else {
@@ -189,4 +211,152 @@ fn main() {
             std::process::exit(1);
         }
     }
+}
+
+const USAGE: &str = "\
+usage:
+  nsh-mermaid-cli                                  read one JSON request from stdin
+  nsh-mermaid-cli --worker                         serve NDJSON requests
+  nsh-mermaid-cli render <input.mmd> -o <out.svg|out.png> [--scale <n>]
+  nsh-mermaid-cli --version";
+
+fn fail(message: &str) -> ! {
+    eprintln!("nsh-mermaid-cli: {message}");
+    std::process::exit(2);
+}
+
+struct RenderArgs {
+    input: PathBuf,
+    output: PathBuf,
+    scale: f32,
+}
+
+fn parse_render_args(args: &[String]) -> Result<RenderArgs, String> {
+    let mut input = None;
+    let mut output = None;
+    let mut scale = 1.0f32;
+    let mut index = 0;
+
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "-o" | "--output" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("`{arg}` needs a path\n{USAGE}"))?;
+                output = Some(PathBuf::from(value));
+            }
+            "--scale" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("`--scale` needs a number\n{USAGE}"))?;
+                scale = value
+                    .parse::<f32>()
+                    .map_err(|_| format!("`--scale` is not a number: `{value}`"))?;
+                if !scale.is_finite() || scale <= 0.0 {
+                    return Err("`--scale` must be a finite positive number".to_string());
+                }
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("unknown option `{other}`\n{USAGE}"));
+            }
+            other => {
+                if input.is_some() {
+                    return Err(format!("unexpected second input `{other}`\n{USAGE}"));
+                }
+                input = Some(PathBuf::from(other));
+            }
+        }
+        index += 1;
+    }
+
+    let input = input.ok_or_else(|| format!("`render` needs an input file\n{USAGE}"))?;
+    let output = output.ok_or_else(|| format!("`render` needs `-o <output>`\n{USAGE}"))?;
+    Ok(RenderArgs {
+        input,
+        output,
+        scale,
+    })
+}
+
+/// The format `render` writes, from the output extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputFormat {
+    Svg,
+    Png,
+}
+
+fn output_format(path: &Path) -> Result<OutputFormat, String> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("svg") => Ok(OutputFormat::Svg),
+        Some("png") => Ok(OutputFormat::Png),
+        _ => Err(format!(
+            "unknown output extension for `{}`: use `.svg` or `.png`",
+            path.display()
+        )),
+    }
+}
+
+fn run_render(args: &[String]) -> Result<(), String> {
+    let args = parse_render_args(args)?;
+    let format = output_format(&args.output)?;
+
+    if format == OutputFormat::Svg && args.scale != 1.0 {
+        return Err("`--scale` only applies to PNG output".to_string());
+    }
+
+    #[cfg(not(feature = "png"))]
+    if format == OutputFormat::Png {
+        return Err(
+            "this build has no PNG support: rebuild with `--features cli,png`".to_string(),
+        );
+    }
+
+    let source = std::fs::read_to_string(&args.input)
+        .map_err(|err| format!("cannot read `{}`: {err}", args.input.display()))?;
+    if source.trim().is_empty() {
+        return Err(format!("`{}` is empty", args.input.display()));
+    }
+
+    let options = RenderOptions::with_theme(MermaidTheme::Default);
+    let diagram = render_mermaid(&source, &options).map_err(|err| err.to_string())?;
+
+    let bytes = match format {
+        OutputFormat::Svg => diagram.svg.into_bytes(),
+        OutputFormat::Png => {
+            #[cfg(feature = "png")]
+            {
+                diagram.to_png(args.scale).map_err(|err| err.to_string())?
+            }
+            #[cfg(not(feature = "png"))]
+            {
+                unreachable!("PNG output was rejected above")
+            }
+        }
+    };
+
+    // Written only after a successful render, and never over an existing file.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&args.output)
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                format!(
+                    "`{}` already exists; remove it or choose another path",
+                    args.output.display()
+                )
+            } else {
+                format!("cannot create `{}`: {err}", args.output.display())
+            }
+        })?;
+    file.write_all(&bytes)
+        .and_then(|()| file.flush())
+        .map_err(|err| format!("cannot write `{}`: {err}", args.output.display()))
 }
