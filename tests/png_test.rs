@@ -133,7 +133,9 @@ fn chinese_glyphs_are_actually_drawn() {
         .count();
     assert!(
         differing > (first.width * first.height / 1000) as usize,
-        "different characters must draw differently ({differing} pixels)"
+        "different characters must draw differently ({differing} pixels); \
+         a host without a CJK font draws both as the same fallback box, \
+         so install one (for example `fonts-noto-cjk`) to run this check"
     );
 }
 

@@ -46,6 +46,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # `png_test.rs` asserts that different CJK characters rasterize differently, which a
+      # runner with no CJK font cannot show: both labels fall back to the same box.
+      - name: Install a CJK font
+        if: contains(matrix.args, 'png') || matrix.args == '--all-features'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
       - name: cargo test
         run: cargo test --locked ${{ matrix.args }}
 
