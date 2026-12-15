@@ -1,0 +1,163 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  features:
+    name: Test (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: no default features
+            args: "--no-default-features"
+          - label: default (nsh, fast)
+            args: ""
+          - label: fast,cli
+            args: "--no-default-features --features fast,cli"
+          - label: fast,png
+            args: "--no-default-features --features fast,png"
+          - label: fast,cli,png
+            args: "--no-default-features --features fast,cli,png"
+          - label: all features
+            args: "--all-features"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test
+        run: cargo test --locked ${{ matrix.args }}
+
+  msrv:
+    name: Minimum supported Rust (1.88)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # `rust-version` in Cargo.toml: slice::as_chunks and let-chains need 1.88.
+      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - run: cargo check --locked --all-features
+
+  lint:
+    name: Format and clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+  docs:
+    name: Doc tests and docs.rs-like build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --all-features --doc
+      - name: Build documentation with all features
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
+
+  cli:
+    name: CLI smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the CLI a user downloads
+        run: cargo build --locked --no-default-features --features fast,cli,png --bin nsh-mermaid-cli
+      - name: Help works without reading stdin
+        run: |
+          set -euo pipefail
+          ./target/debug/nsh-mermaid-cli --help | tee /dev/stderr | grep -q -- "--format"
+          ./target/debug/nsh-mermaid-cli render --help | grep -q -- "--scale"
+      - name: Convert to SVG, PNG and terminal text
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          printf 'flowchart LR\n  开始 --> 结束\n' > "$work/in.mmd"
+          ./target/debug/nsh-mermaid-cli render "$work/in.mmd" -o "$work/out.svg"
+          ./target/debug/nsh-mermaid-cli render "$work/in.mmd" -o "$work/out.png" --scale 2
+          ./target/debug/nsh-mermaid-cli render "$work/in.mmd" --format unicode
+          ./target/debug/nsh-mermaid-cli render - --format svg < "$work/in.mmd" | head -c 4 | grep -q "<svg"
+          test -s "$work/out.svg"
+          test -s "$work/out.png"
+      - name: Worker answers every line
+        run: |
+          set -euo pipefail
+          replies=$(printf '%s\n' '{"id":1,"code":"flowchart LR\nA-->B"}' '{"id":2,"code":"flowchart LR\nB-->C"}' | ./target/debug/nsh-mermaid-cli --worker)
+          echo "$replies" | grep -c '"ok":true' | grep -qx 2
+
+  consume:
+    name: Install from this checkout as a dependency
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: consume
+      - name: Headless consumer, with and without png
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          mkdir -p "$work/src"
+          cat > "$work/Cargo.toml" <<TOML
+          [package]
+          name = "consume"
+          version = "0.0.0"
+          edition = "2024"
+
+          [dependencies]
+          nsh-mermaid = { path = "$GITHUB_WORKSPACE", default-features = false, features = ["fast"] }
+          TOML
+          cat > "$work/src/main.rs" <<'RS'
+          fn main() {
+              let diagram = nsh_mermaid::render_mermaid(
+                  "flowchart LR\n  A --> B",
+                  &nsh_mermaid::RenderOptions::default(),
+              )
+              .expect("renders");
+              assert!(diagram.svg.starts_with("<svg"));
+          }
+          RS
+          (cd "$work" && cargo run --quiet)
+          sed -i 's/features = \["fast"\]/features = ["fast", "png"]/' "$work/Cargo.toml"
+          (cd "$work" && cargo run --quiet)
+
+  package:
+    name: Package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Internal plans stay out of the crate, compatibility stays in
+        run: |
+          set -euo pipefail
+          cargo package --locked --allow-dirty --list > list.txt
+          cat list.txt
+          for excluded in docs/adoption-review.md docs/correctness-audit.md docs/improvement-plan.md docs/review-checklist.md examples/demo/; do
+            if grep -q "^$excluded" list.txt; then
+              echo "::error::$excluded must not be packaged"
+              exit 1
+            fi
+          done
+          grep -q "^docs/compatibility.md" list.txt
+          grep -q "^examples/svg.rs" list.txt

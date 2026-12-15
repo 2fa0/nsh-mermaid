@@ -68,6 +68,20 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
         run: cargo build --release --locked --no-default-features --features "fast,cli,png" --bin nsh-mermaid-cli --target ${{ matrix.target }}
 
+      - name: Write CLI help for the archive
+        shell: bash
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.cross_linux_arm64 }}" == "true" ]]; then
+            # The arm64 binary cannot run on this runner: build a host copy for its help text.
+            cargo build --release --locked --no-default-features --features fast,cli --bin nsh-mermaid-cli
+            ./target/release/nsh-mermaid-cli --help > USAGE.txt
+          else
+            ./target/${{ matrix.target }}/release/nsh-mermaid-cli${{ matrix.bin_ext }} --help > USAGE.txt
+          fi
+
       - name: Package Unix archive
         if: matrix.archive == 'tar.gz'
         shell: bash
@@ -83,7 +97,10 @@ jobs:
           else
             strip "$STAGE/nsh-mermaid-cli" || true
           fi
-          cp LICENSE README.md "$STAGE/"
+          cp LICENSE README.md README.en.md USAGE.txt "$STAGE/"
+          mkdir -p "$STAGE/docs"
+          cp docs/compatibility.md docs/quickstart-rust.md "$STAGE/docs/"
+          cp examples/sample.mmd "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
 
       - name: Package Windows archive
@@ -93,7 +110,10 @@ jobs:
           $stage = "nsh-mermaid-cli-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\nsh-mermaid-cli.exe" "$stage\"
-          Copy-Item "LICENSE", "README.md" "$stage\"
+          Copy-Item "LICENSE", "README.md", "README.en.md", "USAGE.txt" "$stage\"
+          New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
+          Copy-Item "docs\compatibility.md", "docs\quickstart-rust.md" "$stage\docs\"
+          Copy-Item "examples\sample.mmd" "$stage\"
           Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
 
       - name: Upload release archive
@@ -142,6 +162,8 @@ jobs:
         run: |
           if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
             echo "CARGO_REGISTRY_TOKEN secret is not set; skipping crates.io publish."
+            echo "### crates.io: skipped (no CARGO_REGISTRY_TOKEN)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           cargo publish --locked
+          echo "### crates.io: published" >> "$GITHUB_STEP_SUMMARY"
