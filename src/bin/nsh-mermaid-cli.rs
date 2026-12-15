@@ -3,7 +3,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use nsh_mermaid::{MermaidTheme, RenderOptionOverrides, RenderOptions, render_mermaid};
+use nsh_mermaid::{MermaidTheme, RenderError, RenderOptionOverrides, RenderOptions, diagnose, render_mermaid};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
@@ -14,6 +14,10 @@ struct RenderRequestJson {
     code: String,
     #[serde(default)]
     theme: Option<String>,
+    /// Ask for machine-readable failures: an unknown theme is an error instead of silently
+    /// falling back, and failures carry an `errorCode` (plus a position when it maps).
+    #[serde(default)]
+    strict: Option<bool>,
     #[serde(default)]
     transparent: Option<bool>,
     #[serde(default)]
@@ -62,15 +66,88 @@ struct RenderResponseJson {
     height: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    column: Option<u32>,
+}
+
+impl RenderResponseJson {
+    fn success(id: Option<serde_json::Value>, diagram: nsh_mermaid::RenderedDiagram) -> Self {
+        Self {
+            id,
+            ok: true,
+            data_uri: Some(diagram.data_uri),
+            width: Some(diagram.width),
+            height: Some(diagram.height),
+            error: None,
+            error_code: None,
+            line: None,
+            column: None,
+        }
+    }
+
+    fn failure(
+        id: Option<serde_json::Value>,
+        error: String,
+        error_code: Option<String>,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) -> Self {
+        Self {
+            id,
+            ok: false,
+            data_uri: None,
+            width: None,
+            height: None,
+            error: Some(error),
+            error_code,
+            line,
+            column,
+        }
+    }
+}
+
+/// The error code and position a strict request gets for a failed render.
+fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>, Option<u32>) {
+    let named = |name: &str| Some(name.to_string());
+    match err {
+        RenderError::EmptySource => (named("empty_source"), None, None),
+        RenderError::NoDiagramDetected => (named("no_diagram"), None, None),
+        RenderError::Engine(_) => match diagnose(code) {
+            Some(diagnostic) => (
+                diagnostic.code.or_else(|| named("render_error")),
+                diagnostic.line,
+                diagnostic.column,
+            ),
+            None => (named("render_error"), None, None),
+        },
+    }
 }
 
 fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
     let id = req.id;
-    let theme = req
-        .theme
-        .as_deref()
-        .map(MermaidTheme::from_str_lossy)
-        .unwrap_or(MermaidTheme::Default);
+    let strict = req.strict.unwrap_or(false);
+
+    let theme = match req.theme.as_deref() {
+        // Strict mode reports a typo instead of quietly rendering the default theme.
+        Some(raw) if strict => match MermaidTheme::from_name(raw) {
+            Some(theme) => theme,
+            None => {
+                return RenderResponseJson::failure(
+                    id,
+                    format!("Unknown theme `{raw}`"),
+                    Some("unknown_theme".to_string()),
+                    None,
+                    None,
+                );
+            }
+        },
+        Some(raw) => MermaidTheme::from_str_lossy(raw),
+        None => MermaidTheme::Default,
+    };
     let options = RenderOptions::with_theme(theme)
         .transparent(req.transparent.unwrap_or(false))
         .with_overrides(RenderOptionOverrides {
@@ -93,30 +170,22 @@ fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
 
     let rendered = catch_unwind(AssertUnwindSafe(|| render_mermaid(&req.code, &options)));
     match rendered {
-        Ok(Ok(diagram)) => RenderResponseJson {
+        Ok(Ok(diagram)) => RenderResponseJson::success(id, diagram),
+        Ok(Err(err)) => {
+            let (error_code, line, column) = if strict {
+                strict_failure(&req.code, &err)
+            } else {
+                (None, None, None)
+            };
+            RenderResponseJson::failure(id, err.to_string(), error_code, line, column)
+        }
+        Err(_) => RenderResponseJson::failure(
             id,
-            ok: true,
-            data_uri: Some(diagram.data_uri),
-            width: Some(diagram.width),
-            height: Some(diagram.height),
-            error: None,
-        },
-        Ok(Err(err)) => RenderResponseJson {
-            id,
-            ok: false,
-            data_uri: None,
-            width: None,
-            height: None,
-            error: Some(err.to_string()),
-        },
-        Err(_) => RenderResponseJson {
-            id,
-            ok: false,
-            data_uri: None,
-            width: None,
-            height: None,
-            error: Some("Mermaid renderer panicked while processing diagram".to_string()),
-        },
+            "Mermaid renderer panicked while processing diagram".to_string(),
+            strict.then(|| "renderer_panic".to_string()),
+            None,
+            None,
+        ),
     }
 }
 
@@ -138,14 +207,13 @@ fn run_worker() -> io::Result<()> {
         }
         let resp = match serde_json::from_slice::<RenderRequestJson>(&line) {
             Ok(req) => handle_request(req),
-            Err(err) => RenderResponseJson {
-                id: None,
-                ok: false,
-                data_uri: None,
-                width: None,
-                height: None,
-                error: Some(format!("Invalid JSON request: {err}")),
-            },
+            Err(err) => RenderResponseJson::failure(
+                None,
+                format!("Invalid JSON request: {err}"),
+                Some("invalid_json".to_string()),
+                None,
+                None,
+            ),
         };
         write_response(&mut out, &resp)?;
     }
@@ -160,14 +228,13 @@ fn run_oneshot() -> io::Result<()> {
     let mut out = io::BufWriter::new(stdout.lock());
     let resp = match serde_json::from_str::<RenderRequestJson>(input.trim()) {
         Ok(req) => handle_request(req),
-        Err(err) => RenderResponseJson {
-            id: None,
-            ok: false,
-            data_uri: None,
-            width: None,
-            height: None,
-            error: Some(format!("Invalid JSON request: {err}")),
-        },
+        Err(err) => RenderResponseJson::failure(
+            None,
+            format!("Invalid JSON request: {err}"),
+            Some("invalid_json".to_string()),
+            None,
+            None,
+        ),
     };
     write_response(&mut out, &resp)
 }

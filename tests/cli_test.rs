@@ -90,6 +90,93 @@ fn worker_replies_to_invalid_utf8_without_dropping_later_requests() {
     assert_eq!(replies[2]["ok"], true);
 }
 
+fn worker_requests(requests: &[&str]) -> Vec<serde_json::Value> {
+    let mut worker = cli()
+        .arg("--worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn worker");
+    let mut stdin = worker.stdin.take().expect("stdin");
+    for request in requests {
+        stdin.write_all(request.as_bytes()).expect("write request");
+        stdin.write_all(b"\n").expect("newline");
+    }
+    drop(stdin);
+    let output = worker.wait_with_output().expect("worker output");
+    assert!(output.status.success(), "{}", stderr(&output));
+    String::from_utf8(output.stdout)
+        .expect("utf-8 replies")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("one JSON object per line"))
+        .collect()
+}
+
+#[test]
+fn strict_mode_reports_an_unknown_theme_and_keeps_serving() {
+    let replies = worker_requests(&[
+        r#"{"id":1,"code":"flowchart LR\nA-->B","theme":"typo"}"#,
+        r#"{"id":2,"code":"flowchart LR\nA-->B","theme":"typo","strict":true}"#,
+        r#"{"id":3,"code":"flowchart LR\nA-->B","theme":"tokyo-night"}"#,
+    ]);
+
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0]["ok"], true, "default mode still falls back");
+    assert_eq!(replies[0].get("errorCode"), None, "0.3.0 shape is unchanged");
+
+    assert_eq!(replies[1]["id"], 2);
+    assert_eq!(replies[1]["ok"], false);
+    assert_eq!(replies[1]["errorCode"], "unknown_theme");
+    assert!(
+        replies[1]["error"]
+            .as_str()
+            .expect("error string")
+            .contains("typo")
+    );
+
+    assert_eq!(replies[2]["id"], 3, "the next request is served");
+    assert_eq!(replies[2]["ok"], true);
+}
+
+#[test]
+fn strict_mode_adds_a_parse_code_and_position() {
+    let replies = worker_requests(&[
+        r#"{"id":1,"code":"flowchart LR\n  A[broken\n","strict":true}"#,
+        r#"{"id":2,"code":"flowchart LR\n  A[中文标签\n","strict":true}"#,
+        r#"{"id":3,"code":"flowchart LR\n  A[&amp; broken\n","strict":true}"#,
+        r#"{"id":4,"code":"flowchart LR\n  A[broken\n"}"#,
+    ]);
+
+    // A plain broken label: line 2, column 4 of what the caller wrote.
+    assert_eq!(replies[0]["ok"], false);
+    assert!(
+        replies[0]["errorCode"]
+            .as_str()
+            .expect("error code")
+            .contains("parse"),
+        "{}",
+        replies[0]
+    );
+    assert_eq!(replies[0]["line"], 2);
+    assert_eq!(replies[0]["column"], 4);
+
+    // A multiline source with Chinese text keeps character-accurate columns.
+    assert_eq!(replies[1]["line"], 2);
+    assert_eq!(replies[1]["column"], 4);
+
+    // Entity decoding rewrites the source before the parser sees it, so the span no longer
+    // maps: the code is reported, the position is omitted rather than guessed.
+    assert_eq!(replies[2]["ok"], false);
+    assert!(replies[2]["errorCode"].is_string());
+    assert_eq!(replies[2].get("line"), None);
+    assert_eq!(replies[2].get("column"), None);
+
+    // Without `strict`, the failure keeps the 0.3.0 shape.
+    assert_eq!(replies[3]["ok"], false);
+    assert_eq!(replies[3].get("errorCode"), None);
+    assert_eq!(replies[3].get("line"), None);
+}
+
 #[test]
 fn render_writes_an_svg_file() {
     let dir = TempDir::new("svg");

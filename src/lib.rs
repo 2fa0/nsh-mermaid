@@ -5,6 +5,7 @@
 pub mod ascii;
 pub mod cache;
 pub mod debounce;
+pub mod diagnostic;
 pub mod engine;
 pub mod error;
 pub mod layout;
@@ -24,6 +25,7 @@ pub use ascii::{
 };
 pub use cache::{CACHE_CAPACITY, clear_render_cache, render_cache_len};
 pub use debounce::{Coalescer, DEFAULT_MAX_WAIT_MS, DEFAULT_QUIET_MS, DebouncePolicy, Due};
+pub use diagnostic::{Diagnostic, diagnose};
 pub use engine::{
     RenderedDiagram, render_mermaid, render_mermaid_svg, render_mermaid_svg_uncached,
     render_mermaid_uncached,
