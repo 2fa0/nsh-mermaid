@@ -2,7 +2,7 @@
 
 语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。
 
-## 0.5.0 — 未发布
+## 0.5.0 — 2026-12-15
 
 ### 新增
 
@@ -41,9 +41,10 @@
 - **TSX 与 Rust 的 Shiki 规则一致**：`fromShikiTheme()` 现在同样拆分逗号分隔的 scope、优先精确匹配、再按点号父子关系回退，并跳过只设置字体的规则；未声明主题类型时根据背景亮度选择默认前景色，显式类型忽略大小写。
 - **CLI 帮助与构建能力一致**：帮助只描述纯 Mermaid 源码输入（不再声称支持 `.md`），PNG 相关格式、`--scale`、`--font-file` 只在启用 `png` feature 时出现。错误提示和 ARM64 发布包中的使用说明也遵循相同规则。
 - `examples/demo/nsh.lock` 记录的 `nsh-mermaid` 版本从 `0.4.0` 更新到 `0.5.0`。
+- 删除内部的实现方案与代码审查存档（`docs/beautiful-mermaid-integration-plan.md`、`docs/workspace-review-2026-12-15.md`）。`docs/` 只保留面向使用者的兼容性清单与 Rust 快速开始，CI 的打包检查同步简化。
 - `docs/quickstart-rust.md` 的依赖示例从 `0.3.0` 换到 `0.4.0`，并去掉“PNG 要等发布”的过时说明。
 
-## 0.4.0 — 未发布
+## 0.4.0 — 2026-12-15
 
 ### 新增
 

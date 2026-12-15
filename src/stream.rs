@@ -212,7 +212,8 @@ mod tests {
         Err(RenderError::Engine("unclosed bracket".into()))
     }
 
-    /// The acceptance script of `docs/improvement-plan.md` §01, steps 1-6 on one component.
+    /// One component through the whole streaming sequence: partial text, error, block switch
+    /// without new text, and the final text of the new block.
     #[test]
     fn streaming_keeps_the_last_valid_diagram_until_generation_ends() {
         let mut state = ViewState::new(Some("A".into()));

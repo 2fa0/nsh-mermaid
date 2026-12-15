@@ -91,21 +91,21 @@ NSH 应用（需要原生组件和 `theme="auto"` 跟随深浅色）：
 
 ```toml
 [dependencies]
-nsh-mermaid = "0.4"
+nsh-mermaid = "0.5"
 ```
 
 纯 Rust 无头调用（不需要 NSH 运行时；要 PNG 再加 `png`）：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.4", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { version = "0.5", default-features = false, features = ["fast", "png"] }
 ```
 
 两段分开写是有意的：同一份 `[dependencies]` 里放两行 `nsh-mermaid` 会重复键，复制过来直接编译失败。
 
-0.4.0 把 `MermaidViewProps` 从 23 个字段扩到 31 个，新增 `fit` / `max_width` / `max_height` / `streaming` / `stream_id` / `stream_version` / `debounce_ms` / `show_stream_stats`。用 `mermaid_view()` builder 的调用方不用改；逐字段写结构体字面量的调用方需要补上 `..Default::default()`，中英文 README 的「从 0.3 升级到 0.4」一节有示例。
+0.4.0 把 `MermaidViewProps` 从 23 个字段扩到 31 个，新增 `fit` / `max_width` / `max_height` / `streaming` / `stream_id` / `stream_version` / `debounce_ms` / `show_stream_stats`。用 `mermaid_view()` builder 的调用方不用改；逐字段写结构体字面量的调用方需要补上 `..Default::default()`。
 
-0.5.0 把 `MermaidViewProps` 扩到 33 个字段：`on_render` / `on_error`（TSX `onRender` / `onError`）。属性是可选回调，不传就没有额外开销；`on_error` 只在视图真的显示错误时触发，流式生成中的半截源码不算错误。同一版里 `ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`，`ViewState::content()` 接收 `Result<Arc<RenderedDiagram>, RenderError>`，逐字段构造 `ViewContent::Diagram` 的调用方需要补 `Arc::new(...)`（`render_mermaid()` 的返回值不变）。
+0.5.0 把 `MermaidViewProps` 扩到 33 个字段：`on_render` / `on_error`（TSX `onRender` / `onError`）。属性是可选回调，不传就没有额外开销；`on_error` 只在视图真的显示错误时触发，流式生成中的半截源码不算错误。同一版里 `ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`，`ViewState::content()` 接收 `Result<Arc<RenderedDiagram>, RenderError>`，逐字段构造 `ViewContent::Diagram` 的调用方需要补 `Arc::new(...)`（`render_mermaid()` 的返回值不变）。两次升级的迁移写法见中英文 README 的「从 0.4 升级到 0.5」一节。
 
 ## 发现差异怎么办
 

@@ -30,7 +30,7 @@
 ```toml
 # Cargo.toml —— 纯 Rust 无头引擎，不依赖 NSH
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.5.0", default-features = false, features = ["fast"] }
 ```
 
 ```rust
@@ -174,27 +174,27 @@ nsh-mermaid-cli render diagram.mmd --format unicode
 
 ```toml
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.5.0", default-features = false, features = ["fast"] }
 ```
 
 或从 crates.io 引入（发布后可用）：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.4", default-features = false, features = ["fast"] }
+nsh-mermaid = { version = "0.5", default-features = false, features = ["fast"] }
 ```
 
 ### NSH 应用（`nsh.json`）
 
 ```bash
-nsh add github:2fa0/nsh-mermaid@0.4.0
+nsh add github:2fa0/nsh-mermaid@0.5.0
 ```
 
 需要原生组件时用默认 feature，`MermaidView` / `mermaid_view()` 与 `theme="auto"` 都在里面：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.4" }            # 默认 ["nsh", "fast"]
+nsh-mermaid = { version = "0.5" }            # 默认 ["nsh", "fast"]
 ```
 
 或在 `nsh.json` 中引用本地路径：
@@ -481,6 +481,21 @@ cd nsh-mermaid-cli-x86_64-pc-windows-msvc
 ```
 
 `sample.svg` 已存在时命令会失败而不是覆盖：删掉它或换个输出路径再跑。
+
+---
+
+
+
+## 从 0.4 升级到 0.5
+
+0.5.0 的破坏性变更都在 `nsh` feature 的视图层：
+
+- `MermaidViewProps` 从 31 个字段扩到 33 个，新增 `on_render` / `on_error`（TSX `onRender` / `onError`）。用 `mermaid_view()` builder 的代码不用改；逐字段写结构体字面量的调用方补 `..Default::default()`。
+- `ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。直接构造 `ViewContent::Diagram(diagram)` 的地方要写 `Arc::new(diagram)`；`ViewState::content()` 现在接收 `Result<Arc<RenderedDiagram>, RenderError>`，`render_mermaid()` 的返回值没变。
+
+同一版还改了四处行为，都不涉及签名：`RenderOptions` 新增 `limits`（源码 128 KiB / SVG 4 MiB / 2 秒，`RenderLimits::unlimited()` 放开全部预算）；`MermaidView` 的未命中渲染移到后台线程，过期回包按请求序号丢弃；LRU 在 64 条之外再受 16 MiB 载荷预算约束；CLI 的帮助文本按实际编译的 feature 生成。
+
+只用无头引擎（不启用 `nsh` feature）的项目不受破坏性变更影响：`render_mermaid()`、`render_mermaid_ascii()` 与 CLI 参数保持兼容，`RenderOptions` 只是多了字段，用 `..Default::default()` 构造的字面量不用改。
 
 ---
 

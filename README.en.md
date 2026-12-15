@@ -30,7 +30,7 @@ Requires **Rust 1.88+** (no NSH, Node.js, or browser). Returns `RenderedDiagram 
 ```toml
 # Cargo.toml — pure Rust headless engine, no NSH runtime
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.5.0", default-features = false, features = ["fast"] }
 ```
 
 ```rust
@@ -174,27 +174,27 @@ Via Git tag (no NSH runtime):
 
 ```toml
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.4.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.5.0", default-features = false, features = ["fast"] }
 ```
 
 Or from crates.io (once published):
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.4", default-features = false, features = ["fast"] }
+nsh-mermaid = { version = "0.5", default-features = false, features = ["fast"] }
 ```
 
 ### NSH App (`nsh.json`)
 
 ```bash
-nsh add github:2fa0/nsh-mermaid@0.4.0
+nsh add github:2fa0/nsh-mermaid@0.5.0
 ```
 
 For the native component, keep the default features — `MermaidView` / `mermaid_view()` and `theme="auto"` live there:
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.4" }            # default ["nsh", "fast"]
+nsh-mermaid = { version = "0.5" }            # default ["nsh", "fast"]
 ```
 
 Or reference a local checkout in `nsh.json`:
@@ -483,6 +483,21 @@ cd nsh-mermaid-cli-x86_64-pc-windows-msvc
 ```
 
 An existing `sample.svg` makes the command fail rather than overwrite: remove it or pick another path.
+
+---
+
+
+
+## Upgrading from 0.4 to 0.5
+
+Every breaking change in 0.5.0 is in the view layer behind the `nsh` feature:
+
+- `MermaidViewProps` grows from 31 to 33 fields with `on_render` / `on_error` (TSX `onRender` / `onError`). Code using the `mermaid_view()` builder needs no change; struct literals written field by field need `..Default::default()`.
+- `ViewContent::Diagram` and `ViewState` now hold `Arc<RenderedDiagram>`. Constructing `ViewContent::Diagram(diagram)` directly needs `Arc::new(diagram)`; `ViewState::content()` now takes `Result<Arc<RenderedDiagram>, RenderError>`. `render_mermaid()` returns the same value as before.
+
+Four behaviour changes come with it, none of them a signature change: `RenderOptions` gains `limits` (128 KiB source, 4 MiB SVG, 2 seconds; `RenderLimits::unlimited()` lifts every budget); `MermaidView` renders cache misses on a worker thread and drops stale replies by request sequence; the LRU is bound by a 16 MiB payload budget in addition to 64 entries; the CLI builds its help text from the features actually compiled in.
+
+Projects that only use the headless engine (no `nsh` feature) are unaffected by the breaking changes: `render_mermaid()`, `render_mermaid_ascii()` and the CLI arguments stay compatible, and `RenderOptions` only gained a field.
 
 ---
 
