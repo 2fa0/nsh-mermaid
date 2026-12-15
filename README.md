@@ -25,7 +25,7 @@
 
 ## 30 秒上手
 
-需要 **Rust 1.88+**（无需 NSH、Node.js 或浏览器），调用后返回 `RenderedDiagram { svg, data_uri, width, height }`；如需导出 PNG，启用 `png` feature。
+需要 **Rust 1.97+**（只用无头引擎可以降到 1.95，`nsh` feature 需要 1.97；都无需 NSH 运行时、Node.js 或浏览器），调用后返回 `RenderedDiagram { svg, data_uri, width, height }`；如需导出 PNG，启用 `png` feature。
 
 ```toml
 # Cargo.toml —— 纯 Rust 无头引擎，不依赖 NSH

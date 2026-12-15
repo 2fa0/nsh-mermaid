@@ -25,7 +25,7 @@ Powered by [Merman](https://github.com/Latias94/merman) (`0.12.4`) with a [`beau
 
 ## Quick start
 
-Requires **Rust 1.88+** (no NSH, Node.js, or browser). Returns `RenderedDiagram { svg, data_uri, width, height }`; enable the `png` feature for PNG export.
+Requires **Rust 1.97+** (1.95 without the `nsh` feature; no NSH runtime, Node.js, or browser either way). Returns `RenderedDiagram { svg, data_uri, width, height }`; enable the `png` feature for PNG export.
 
 ```toml
 # Cargo.toml — pure Rust headless engine, no NSH runtime

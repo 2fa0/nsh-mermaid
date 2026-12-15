@@ -2,8 +2,10 @@
 name = "nsh-mermaid"
 version = "0.5.0"
 edition = "2024"
-# `slice::as_chunks` (used by the Base64 encoder) and let-chains need 1.88.
-rust-version = "1.88"
+# The crate code needs 1.88; the dependencies lift it: `merman 0.12` needs 1.95 for the
+# headless engine, and the `nsh` feature's `nsh-core 0.9` needs 1.97. Cargo applies
+# `rust-version` to the package as a whole, so it reports the highest of the three.
+rust-version = "1.97"
 license = "Apache-2.0"
 repository = "https://github.com/2fa0/nsh-mermaid"
 readme = "README.md"

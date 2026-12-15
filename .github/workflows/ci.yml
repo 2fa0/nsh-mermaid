@@ -72,12 +72,13 @@ jobs:
         run: cargo test --locked --no-default-features --features fast
 
   msrv:
-    name: Minimum supported Rust (1.88)
+    name: Minimum supported Rust (1.97)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # `rust-version` in Cargo.toml: slice::as_chunks and let-chains need 1.88.
-      - uses: dtolnay/rust-toolchain@1.88.0
+      # `rust-version` in Cargo.toml. The crate itself needs 1.88, but `merman` needs 1.95
+      # and `nsh-core` 1.97, so this is the toolchain a user of every feature needs.
+      - uses: dtolnay/rust-toolchain@1.97.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv

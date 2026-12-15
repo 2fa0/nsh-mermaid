@@ -1,6 +1,6 @@
 # 用 Rust 生成第一张 Mermaid 流程图
 
-准备好 Rust 1.88+ 和 Cargo，首次构建需要联网下载依赖。下面固定使用已验证的 [0.5.0 标签](https://github.com/2fa0/nsh-mermaid/tree/0.5.0)，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
+准备好 Rust 1.97+ 和 Cargo（只有无头引擎时可以降到 1.95），首次构建需要联网下载依赖。下面固定使用已验证的 [0.5.0 标签](https://github.com/2fa0/nsh-mermaid/tree/0.5.0)，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
 
 ## 1. 创建项目
 
