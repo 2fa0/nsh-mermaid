@@ -3,7 +3,11 @@
 use std::fmt;
 
 /// Errors that can occur while rendering a Mermaid diagram.
+///
+/// Matching must end with a wildcard arm: the enum is `#[non_exhaustive]` so a new failure
+/// (a queue that is full, a new budget) does not break every caller that matches on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RenderError {
     /// Input source was empty or whitespace-only.
     EmptySource,
@@ -23,6 +27,15 @@ pub enum RenderError {
     Timeout,
     /// The render was cancelled before completion (for example, superseded by newer input).
     Cancelled,
+    /// The render was never started: the scheduler's queue already held [`limit`](Self::QueueFull::limit)
+    /// jobs, and none of them could be displaced by a higher-priority request.
+    ///
+    /// Distinct from [`Engine`](Self::Engine) and [`Timeout`](Self::Timeout): nothing was parsed,
+    /// so a host may retry the same request later without treating it as a broken diagram.
+    QueueFull { queued: usize, limit: usize },
+    /// The render waited in the queue longer than the scheduler's queue budget and was dropped
+    /// instead of running against text the host has possibly already replaced.
+    QueueTimeout { waited_ms: u64 },
     /// Underlying Merman layout or SVG rendering failure.
     Engine(String),
 }
@@ -45,6 +58,14 @@ impl fmt::Display for RenderError {
             Self::TooLarge(message) => write!(f, "Diagram is too large to render: {message}"),
             Self::Timeout => write!(f, "Mermaid render timed out"),
             Self::Cancelled => write!(f, "Mermaid render was cancelled"),
+            Self::QueueFull { queued, limit } => write!(
+                f,
+                "Render queue is full ({queued} of {limit} queued renders); retry when the transcript settles"
+            ),
+            Self::QueueTimeout { waited_ms } => write!(
+                f,
+                "Mermaid render waited {waited_ms} ms in the queue and was dropped"
+            ),
             Self::Engine(msg) => write!(f, "Merman render error: {msg}"),
         }
     }
@@ -90,6 +111,25 @@ mod tests {
             RenderError::TooLarge("1000 categories".into())
                 .to_string()
                 .contains("too large")
+        );
+        let full = RenderError::QueueFull {
+            queued: 128,
+            limit: 128,
+        };
+        let message = full.to_string();
+        assert!(message.contains("queue is full"), "{message}");
+        assert!(message.contains("128"), "{message}");
+        assert_eq!(
+            full,
+            RenderError::QueueFull {
+                queued: 128,
+                limit: 128
+            }
+        );
+        assert!(
+            RenderError::QueueTimeout { waited_ms: 10_000 }
+                .to_string()
+                .contains("10000 ms")
         );
     }
 }

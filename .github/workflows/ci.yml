@@ -14,14 +14,15 @@ env:
 
 jobs:
   themes:
-    name: TSX theme colors
+    name: TSX unit tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --test tests/themes.test.mjs
+      # Node strips the TypeScript types itself: no build step, no bundler.
+      - run: node --test tests/themes.test.mjs tests/text-view.test.mjs
 
   features:
     name: Test (${{ matrix.label }})

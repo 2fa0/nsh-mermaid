@@ -1,24 +1,18 @@
 import { Scroll, Text, View } from "nsh";
 
+import {
+  isBlockStreaming,
+  isMermaidLanguage,
+  resolveMermaidStreamId,
+  type MermaidIdentityOptions,
+  type TextViewCodeBlock,
+} from "./block-identity";
 import { MermaidDiagram } from "./index";
 import { MermaidViewer, type MermaidViewerProps } from "./viewer";
 
-/** Shape passed to `nsh/base`'s `<TextView renderCodeBlock={...} />`. */
-export interface TextViewCodeBlock {
-  language?: string | null;
-  code: string;
-}
+export type { TextViewCodeBlock };
 
-export interface MermaidCodeBlockOptions {
-  /**
-   * Whether the surrounding Markdown document is still streaming.
-   * Accepts a boolean or a reactive getter `() => boolean` (for example `() => streaming()`).
-   */
-  streaming?: boolean | (() => boolean);
-  /** Prefix used to derive stable `streamId` values for Mermaid blocks in this message. */
-  streamIdPrefix?: string;
-  /** Optional per-block `streamId` resolver (takes precedence over `streamIdPrefix`). */
-  streamId?: string | ((block: TextViewCodeBlock) => string | undefined);
+export interface MermaidCodeBlockOptions extends MermaidIdentityOptions {
   /**
    * Render Mermaid blocks with the interactive [`MermaidViewer`] (default: `true`).
    * Set to `false` to render bare [`MermaidDiagram`] without a toolbar.
@@ -30,18 +24,17 @@ export interface MermaidCodeBlockOptions {
   >;
   /**
    * Renderer for non-Mermaid fenced code blocks.
-   * Because `TextView`'s `renderCodeBlock` replaces default code block rendering for all
-   * languages, omitting this uses a clean monospace scrollable card as a fallback.
+   *
+   * `TextView`'s `renderCodeBlock` replaces the default rendering for *every* language, so this
+   * adapter always gets the final say. The default is a plain monospace card, which has no
+   * syntax highlighting.
+   *
+   * Returning `null` / `undefined` is passed through to `TextView` unchanged. That is only a
+   * fallback into its own highlighter if the host tolerates an empty render — `TextView` may
+   * require an element — so the reliable answer today is to plug your own highlight component
+   * in here until the upstream "unhandled" return value exists.
    */
   renderFallback?: (block: TextViewCodeBlock) => unknown;
-}
-
-const MERMAID_LANGUAGES = new Set(["mermaid", "mmd"]);
-
-/** Returns whether a fenced code block language tag targets Mermaid. */
-export function isMermaidLanguage(language?: string | null): boolean {
-  if (!language) return false;
-  return MERMAID_LANGUAGES.has(language.trim().toLowerCase());
 }
 
 function defaultCodeBlockFallback(block: TextViewCodeBlock) {
@@ -61,6 +54,18 @@ function defaultCodeBlockFallback(block: TextViewCodeBlock) {
  * Creates a `renderCodeBlock` callback for `nsh/base`'s `<TextView />` that renders
  * ```` ```mermaid ```` (and ```` ```mmd ````) fences with `<MermaidViewer>` (or
  * `<MermaidDiagram>`) while delegating all other languages to `renderFallback`.
+ *
+ * Give it a `streamIdPrefix` (the message id): every Mermaid block then gets its own identity,
+ * a stable one while the fence is still being written, and `streamVersion` when the Markdown
+ * layer supplies a `revision`. That is what keeps a virtualized message list from showing one
+ * block's diagram in another block's slot after a reload, an edit or a regeneration.
+ *
+ * ```tsx
+ * const renderCodeBlock = createMermaidCodeBlockRenderer({
+ *   streamIdPrefix: message.id,
+ *   streaming: () => isStreaming(),
+ * });
+ * ```
  */
 export function createMermaidCodeBlockRenderer(options: MermaidCodeBlockOptions = {}) {
   const useViewer = options.viewer ?? true;
@@ -74,19 +79,21 @@ export function createMermaidCodeBlockRenderer(options: MermaidCodeBlockOptions 
         : defaultCodeBlockFallback(block);
     }
 
-    const streamId =
-      typeof options.streamId === "function"
-        ? options.streamId(block)
-        : (options.streamId ??
-          (options.streamIdPrefix ? `${options.streamIdPrefix}:mermaid` : undefined));
+    const streamId = resolveMermaidStreamId(block, options);
+    const streaming = isBlockStreaming(block, resolveStreaming);
+    const streamVersion =
+      typeof block.revision === "number" && Number.isFinite(block.revision)
+        ? block.revision
+        : undefined;
 
     if (useViewer) {
       return (
         <MermaidViewer
           {...options.diagramProps}
           code={block.code}
-          streaming={resolveStreaming()}
+          streaming={streaming}
           streamId={streamId}
+          streamVersion={streamVersion}
         />
       );
     }
@@ -95,8 +102,9 @@ export function createMermaidCodeBlockRenderer(options: MermaidCodeBlockOptions 
       <MermaidDiagram
         {...options.diagramProps}
         code={block.code}
-        streaming={resolveStreaming()}
+        streaming={streaming}
         streamId={streamId}
+        streamVersion={streamVersion}
       />
     );
   };

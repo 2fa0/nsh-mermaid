@@ -11,16 +11,20 @@
 //! * **Only a few renders run at once, without parking the host pool.** [`RenderScheduler`]
 //!   runs [`MAX_CONCURRENT_RENDERS`] dedicated worker threads behind a bounded queue
 //!   ([`MAX_QUEUED_RENDERS`]), so waiting renders never occupy `nsh_core::blocking` threads.
+//! * **What the user is looking at renders first.** The queue is priority-ordered
+//!   ([`RenderPriority`]) with an aging rule, so a diagram that is being generated now does not
+//!   wait behind a hundred historical ones, and a historical one does not starve either.
 //! * **Identical in-flight renders are shared.** If two views request the same diagram while
 //!   it is queued or running, they subscribe to the same job; the underlying [`OperationControl`]
 //!   is only cancelled once every subscriber drops.
 
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::cache::{in_flight_hash, same_in_flight_request};
 use crate::diagnostic::Diagnostic;
@@ -37,8 +41,80 @@ pub const MAX_CONCURRENT_RENDERS: usize = 2;
 /// Maximum number of queued (not yet running) render jobs in [`RenderScheduler`].
 pub const MAX_QUEUED_RENDERS: usize = 128;
 
+/// How long a queued render waits before it is lifted one priority tier.
+///
+/// Aging stops at Visible. Interactive jobs retain precedence until older jobs expire.
+pub const PRIORITY_AGING: Duration = Duration::from_millis(750);
+
+/// How long a render may sit in the queue before it is dropped instead of run.
+///
+/// A result that arrives after this long describes text the host has very likely replaced, and
+/// running it would only delay the renders that are still on screen.
+pub const MAX_QUEUE_WAIT: Duration = Duration::from_secs(10);
+
 /// How often a queued render re-checks whether it was cancelled while waiting.
 const CANCEL_POLL: Duration = Duration::from_millis(25);
+
+/// Which queued render runs first.
+///
+/// Ordered from least to most urgent, so `priority` comparisons and `Ord` agree:
+/// [`Prefetch`](Self::Prefetch) < [`Normal`](Self::Normal) < [`Visible`](Self::Visible) <
+/// [`Interactive`](Self::Interactive). The numeric order is part of the type: aging works by
+/// stepping a job up these tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(u8)]
+pub enum RenderPriority {
+    /// Speculative work: a diagram the host renders ahead of scrolling.
+    Prefetch = 0,
+    /// A mounted view that is not on screen right now.
+    #[default]
+    Normal = 1,
+    /// A mounted view the host believes is on screen (the `MermaidView` default).
+    Visible = 2,
+    /// Work the user is waiting on: the fence being generated, a fullscreen retry, an export.
+    Interactive = 3,
+}
+
+impl RenderPriority {
+    /// The tier aging lifts a job to at most.
+    ///
+    /// [`Interactive`](Self::Interactive) is deliberately above it: work someone is waiting on
+    /// right now must outrank a backlog however old that backlog is, or a transcript would push
+    /// the live diagram to the back of the queue again — just 2.25 s later instead of 750 ms.
+    pub const AGING_CEILING: Self = Self::Visible;
+
+    /// Its place in the order, `0` for [`Prefetch`](Self::Prefetch).
+    pub const fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// The tier at `index`, saturating at [`Interactive`](Self::Interactive).
+    pub const fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::Prefetch,
+            1 => Self::Normal,
+            2 => Self::Visible,
+            _ => Self::Interactive,
+        }
+    }
+
+    /// This tier, raised by `steps` of aging, never past [`AGING_CEILING`](Self::AGING_CEILING).
+    ///
+    /// A tier already at or above the ceiling is left alone: aging only ever lifts work, it must
+    /// never pull [`Interactive`](Self::Interactive) down to [`Visible`](Self::Visible).
+    const fn uplifted(self, steps: u32) -> Self {
+        if self.index() >= Self::AGING_CEILING.index() {
+            return self;
+        }
+        let steps = if steps > 3 { 3 } else { steps } as u8;
+        let index = self.index().saturating_add(steps);
+        Self::from_index(if index > Self::AGING_CEILING.index() {
+            Self::AGING_CEILING.index()
+        } else {
+            index
+        })
+    }
+}
 
 /// Result produced by a scheduled render (plus an optional parser diagnostic on failure).
 #[derive(Debug, Clone)]
@@ -153,6 +229,16 @@ pub fn gate() -> &'static RenderGate {
     &GATE
 }
 
+/// The gate PNG rasterization passes through.
+///
+/// One raster at a time: a full RGBA buffer costs more than a layout, and two exports running
+/// together are two buffers at peak. Separate from [`gate`] so an export never takes a slot a
+/// visible diagram needs.
+pub fn raster_gate() -> &'static RenderGate {
+    static GATE: RenderGate = RenderGate::new(1);
+    &GATE
+}
+
 struct SubscriberSlot {
     outcome: Option<ScheduledOutcome>,
     waker: Option<Waker>,
@@ -165,6 +251,10 @@ struct InFlightJob {
     source: String,
     options: RenderOptions,
     streaming: bool,
+    /// Its tier. A second subscriber may be more urgent than the first, so joining a queued job
+    /// can raise it (never lower it).
+    priority: std::sync::atomic::AtomicU8,
+    queued_at: Instant,
     control: OperationControl,
     subscribers: Mutex<Vec<Arc<Mutex<SubscriberSlot>>>>,
 }
@@ -175,6 +265,25 @@ impl InFlightJob {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .len()
+    }
+
+    /// The tier it was queued at (possibly raised by a later subscriber).
+    fn priority(&self) -> RenderPriority {
+        RenderPriority::from_index(self.priority.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Its priority, lifted one tier per [`PRIORITY_AGING`] it has waited.
+    ///
+    /// Stepping rather than jumping matters: if every job older than the window became
+    /// [`Interactive`](RenderPriority::Interactive) at once, a backlog would flatten into one
+    /// tier after 750 ms and the queue would be FIFO again — exactly when a live diagram needs
+    /// to get in front of a transcript's worth of history. The ceiling is
+    /// [`RenderPriority::AGING_CEILING`], so aged work still cannot pass what a user is waiting
+    /// on, and the worst case for a queued job is two windows.
+    fn effective_priority(&self, now: Instant) -> RenderPriority {
+        let waited = now.saturating_duration_since(self.queued_at);
+        let steps = (waited.as_millis() / PRIORITY_AGING.as_millis().max(1)) as u32;
+        self.priority().uplifted(steps)
     }
 
     fn finish(&self, outcome: ScheduledOutcome) {
@@ -207,6 +316,7 @@ struct SchedulerState {
 pub struct RenderScheduler {
     max_workers: usize,
     max_queued: usize,
+    max_queue_wait: Duration,
     state: Mutex<SchedulerState>,
     #[cfg(test)]
     fail_spawn: std::sync::atomic::AtomicBool,
@@ -273,6 +383,7 @@ impl RenderScheduler {
         Self {
             max_workers: max_workers.max(1),
             max_queued: max_queued.max(1),
+            max_queue_wait: MAX_QUEUE_WAIT,
             state: Mutex::new(SchedulerState {
                 next_id: 1,
                 queue: VecDeque::new(),
@@ -287,13 +398,29 @@ impl RenderScheduler {
         }
     }
 
-    /// Schedules a render on the background worker pool, deduplicating identical in-flight
-    /// requests.
+    /// Schedules a render on the background worker pool at [`RenderPriority::Normal`],
+    /// deduplicating identical in-flight requests.
     pub fn schedule(
         &'static self,
         source: String,
         options: RenderOptions,
         streaming: bool,
+    ) -> RenderSubscription {
+        self.schedule_with_priority(source, options, streaming, RenderPriority::Normal)
+    }
+
+    /// Schedules a render with an explicit priority.
+    ///
+    /// Identical in-flight requests are still shared, whatever their priority: a job already
+    /// running for the same diagram is better than a second copy of it. When the queue is full,
+    /// a job of higher priority displaces the least important queued one instead of failing;
+    /// the displaced subscribers receive [`RenderError::QueueFull`].
+    pub fn schedule_with_priority(
+        &'static self,
+        source: String,
+        options: RenderOptions,
+        streaming: bool,
+        priority: RenderPriority,
     ) -> RenderSubscription {
         let hash = in_flight_hash(&source, &options);
         let slot = Arc::new(Mutex::new(SubscriberSlot {
@@ -317,7 +444,7 @@ impl RenderScheduler {
 
         // Deduplicate against currently running or queued jobs with the exact same request
         // (and compatible streaming diagnostic mode).
-        if let Some(existing) = state
+        let existing = state
             .active
             .iter()
             .chain(state.queue.iter())
@@ -327,8 +454,13 @@ impl RenderScheduler {
                     && !job.control.is_cancelled()
                     && same_in_flight_request(&job.source, &job.options, &source, &options)
             })
-            .cloned()
-        {
+            .cloned();
+        if let Some(existing) = existing {
+            // A more urgent subscriber must not inherit the queued job's lower tier, or an
+            // export could join a prefetch and be dropped behind the same work it should lead.
+            existing
+                .priority
+                .fetch_max(priority.index(), std::sync::atomic::Ordering::Relaxed);
             existing
                 .subscribers
                 .lock()
@@ -342,17 +474,36 @@ impl RenderScheduler {
             };
         }
 
+        let mut displaced = None;
         if state.queue.len() >= self.max_queued {
-            return RenderSubscription::immediate(
-                self,
-                ScheduledOutcome {
-                    result: Err(RenderError::Engine(format!(
-                        "render queue full ({} pending renders)",
-                        self.max_queued
-                    ))),
-                    diagnostic: None,
-                },
-            );
+            // Make room only when this request outranks something already waiting. Only
+            // speculative work is displaceable: failing a new request is better than turning a
+            // diagram the user can see into an error because something else wanted its slot.
+            let now = Instant::now();
+            let weakest = state
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(_, job)| job.effective_priority(now) < RenderPriority::Visible)
+                .min_by_key(|(_, job)| (job.effective_priority(now), Reverse(job.queued_at)))
+                .map(|(index, job)| (index, job.effective_priority(now)));
+            match weakest {
+                Some((index, queued_priority)) if priority > queued_priority => {
+                    displaced = state.queue.remove(index);
+                }
+                _ => {
+                    return RenderSubscription::immediate(
+                        self,
+                        ScheduledOutcome {
+                            result: Err(RenderError::QueueFull {
+                                queued: state.queue.len(),
+                                limit: self.max_queued,
+                            }),
+                            diagnostic: None,
+                        },
+                    );
+                }
+            }
         }
 
         let id = state.next_id;
@@ -366,12 +517,24 @@ impl RenderScheduler {
             source,
             options,
             streaming,
+            priority: std::sync::atomic::AtomicU8::new(priority.index()),
+            queued_at: Instant::now(),
             control,
             subscribers: Mutex::new(vec![Arc::clone(&slot)]),
         });
         state.queue.push_back(Arc::clone(&job));
         drop(state);
         self.wake_worker.notify_one();
+        // A subscriber can schedule again from wake(). Publish the replacement first.
+        if let Some(old) = displaced {
+            old.finish(ScheduledOutcome {
+                result: Err(RenderError::QueueFull {
+                    queued: self.max_queued,
+                    limit: self.max_queued,
+                }),
+                diagnostic: None,
+            });
+        }
 
         RenderSubscription {
             scheduler: self,
@@ -425,8 +588,30 @@ impl RenderScheduler {
             let job = {
                 let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 loop {
-                    if let Some(candidate) = state.queue.pop_front() {
+                    if let Some(index) =
+                        next_job_index(&state.queue, Instant::now(), self.max_queue_wait)
+                    {
+                        let candidate = state
+                            .queue
+                            .remove(index)
+                            .expect("the selected index is in the queue");
                         if candidate.active_subscribers() == 0 || candidate.control.is_cancelled() {
+                            continue;
+                        }
+                        // A render that waited this long is describing text the host has moved
+                        // past; drop it rather than delay what is on screen now. The subscribers
+                        // are woken without the queue lock held: a host polled on its own
+                        // executor may answer by scheduling the next render.
+                        let waited = candidate.queued_at.elapsed();
+                        if waited >= self.max_queue_wait {
+                            drop(state);
+                            candidate.finish(ScheduledOutcome {
+                                result: Err(RenderError::QueueTimeout {
+                                    waited_ms: waited.as_millis() as u64,
+                                }),
+                                diagnostic: None,
+                            });
+                            state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                             continue;
                         }
                         state.active.push(Arc::clone(&candidate));
@@ -497,6 +682,24 @@ impl RenderScheduler {
     }
 }
 
+/// Index of the job a worker should take next.
+///
+/// The queue stays in insertion order. Drain expired jobs before ranking live ones.
+fn next_job_index(
+    queue: &VecDeque<Arc<InFlightJob>>,
+    now: Instant,
+    max_wait: Duration,
+) -> Option<usize> {
+    if now.saturating_duration_since(queue.front()?.queued_at) >= max_wait {
+        return Some(0);
+    }
+    queue
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, job)| (Reverse(job.effective_priority(now)), job.queued_at))
+        .map(|(index, _)| index)
+}
+
 /// Process-wide render scheduler shared across all `MermaidView` instances.
 pub fn scheduler() -> &'static RenderScheduler {
     static SCHEDULER: OnceLock<RenderScheduler> = OnceLock::new();
@@ -508,6 +711,19 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Polls a subscription to completion, the way a spawned task would.
+    fn block_on(mut sub: RenderSubscription) -> ScheduledOutcome {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(outcome) = Pin::new(&mut sub).poll(&mut cx) {
+                return outcome;
+            }
+            assert!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 
     #[test]
     fn only_the_newest_request_is_current() {
@@ -578,13 +794,312 @@ mod tests {
         drop(s1_dup);
         assert_eq!(sched.queued_len(), 2, "one subscriber remains on job 1");
 
-        // A third distinct request exceeds `max_queued` (2) and fails immediately.
+        // A third distinct request at the same priority exceeds `max_queued` (2) and fails
+        // immediately with the structured error, not a generic engine failure.
         let mut overflow = sched.schedule("flowchart LR\n  C --> D".into(), opts, false);
         let outcome = overflow
             .ready_outcome
             .take()
             .expect("overflow returns an immediate error");
-        assert!(matches!(outcome.result, Err(RenderError::Engine(_))));
+        assert!(matches!(
+            outcome.result,
+            Err(RenderError::QueueFull {
+                queued: 2,
+                limit: 2
+            })
+        ));
+    }
+
+    /// A user-facing render must not wait behind a transcript's worth of prefetch work, and a
+    /// prefetch must not starve forever either.
+    #[test]
+    fn the_queue_orders_by_priority_and_ages_the_oldest_job() {
+        let picked = |queue: &VecDeque<Arc<InFlightJob>>, now: Instant| {
+            queue[next_job_index(queue, now, MAX_QUEUE_WAIT).expect("a queued job")].id
+        };
+        let now = Instant::now();
+        let mut queue = VecDeque::new();
+        // Queued in the order a transcript mounts them: prefetch, normal, then the diagram the
+        // user is watching generate.
+        queue.push_back(queued_job(
+            1,
+            RenderPriority::Prefetch,
+            now - Duration::from_millis(5),
+        ));
+        queue.push_back(queued_job(
+            2,
+            RenderPriority::Normal,
+            now - Duration::from_millis(4),
+        ));
+        queue.push_back(queued_job(
+            3,
+            RenderPriority::Interactive,
+            now - Duration::from_millis(1),
+        ));
+        assert_eq!(picked(&queue, now), 3, "the interactive render goes first");
+
+        // One window later the prefetch is a Normal and the normal is a Visible; the diagram
+        // someone is watching is still first.
+        let one_window = now + PRIORITY_AGING;
+        assert_eq!(
+            queue[0].effective_priority(one_window),
+            RenderPriority::Normal
+        );
+        assert_eq!(
+            queue[1].effective_priority(one_window),
+            RenderPriority::Visible
+        );
+        assert_eq!(picked(&queue, one_window), 3);
+
+        // Two windows later the prefetch has caught up to Visible and outranks the fresh
+        // Normal it used to sit behind.
+        let two_windows = now + PRIORITY_AGING * 2;
+        assert_eq!(
+            queue[0].effective_priority(two_windows),
+            RenderPriority::Visible
+        );
+        let mut fresh = VecDeque::new();
+        fresh.push_back(queued_job(
+            4,
+            RenderPriority::Prefetch,
+            now - PRIORITY_AGING * 2,
+        ));
+        fresh.push_back(queued_job(5, RenderPriority::Normal, now));
+        assert_eq!(
+            picked(&fresh, now),
+            4,
+            "an aged prefetch outranks fresh normal work"
+        );
+
+        // Within one priority the oldest goes first.
+        let mut queue = VecDeque::new();
+        queue.push_back(queued_job(
+            6,
+            RenderPriority::Visible,
+            now - Duration::from_millis(50),
+        ));
+        queue.push_back(queued_job(
+            7,
+            RenderPriority::Visible,
+            now - Duration::from_millis(10),
+        ));
+        assert_eq!(picked(&queue, now), 6);
+    }
+
+    /// The regression the whole priority feature exists for: a transcript's worth of history
+    /// that has been waiting long enough must not push the diagram being generated now to the
+    /// back of the queue.
+    #[test]
+    fn a_live_diagram_outranks_a_backlog_however_old_it_is() {
+        let now = Instant::now();
+        let mut queue = VecDeque::new();
+        for id in 0..100 {
+            // Mounted history, waiting far past any aging window.
+            queue.push_back(queued_job(
+                id,
+                RenderPriority::Visible,
+                now - PRIORITY_AGING * 10,
+            ));
+        }
+        queue.push_back(queued_job(100, RenderPriority::Interactive, now));
+
+        let picked = next_job_index(&queue, now, MAX_QUEUE_WAIT).expect("a queued job");
+        assert_eq!(
+            queue[picked].id, 100,
+            "the live diagram goes first, not last"
+        );
+        assert_eq!(
+            queue[picked].effective_priority(now),
+            RenderPriority::Interactive
+        );
+        assert!(
+            queue[0].effective_priority(now) < RenderPriority::Interactive,
+            "aged history stops below live work"
+        );
+    }
+
+    /// A queued job, as the scheduler builds one.
+    fn queued_job(id: u64, priority: RenderPriority, queued_at: Instant) -> Arc<InFlightJob> {
+        Arc::new(InFlightJob {
+            id,
+            hash: id,
+            source: format!("flowchart LR\n  A{id} --> B"),
+            options: RenderOptions::default(),
+            streaming: false,
+            priority: std::sync::atomic::AtomicU8::new(priority.index()),
+            queued_at,
+            control: OperationControl::new(),
+            subscribers: Mutex::new(vec![Arc::new(Mutex::new(SubscriberSlot {
+                outcome: None,
+                waker: None,
+                dropped: false,
+            }))]),
+        })
+    }
+
+    /// A full queue still admits a more urgent request — but only by displacing speculative
+    /// work. Turning a diagram the user can see into an error to make room is never the answer.
+    #[test]
+    fn expired_history_is_removed_before_new_interactive_work() {
+        let now = Instant::now();
+        let queue = VecDeque::from([
+            queued_job(1, RenderPriority::Visible, now - MAX_QUEUE_WAIT),
+            queued_job(2, RenderPriority::Interactive, now),
+        ]);
+        assert_eq!(
+            next_job_index(&queue, now - Duration::from_millis(1), MAX_QUEUE_WAIT),
+            Some(1)
+        );
+        assert_eq!(next_job_index(&queue, now, MAX_QUEUE_WAIT), Some(0));
+    }
+
+    #[test]
+    fn displaced_subscriber_sees_the_replacement_when_woken() {
+        struct Observe(&'static RenderScheduler, AtomicUsize);
+        impl std::task::Wake for Observe {
+            fn wake(self: Arc<Self>) {
+                self.1.store(self.0.queued_len(), Ordering::SeqCst);
+            }
+        }
+        let sched: &'static RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 1)));
+        sched.state.lock().unwrap().workers_started = 1;
+        let mut old = sched.schedule("old".into(), RenderOptions::default(), false);
+        let observer = Arc::new(Observe(sched, AtomicUsize::new(0)));
+        let waker = Waker::from(observer.clone());
+        assert!(
+            Pin::new(&mut old)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        let _new = sched.schedule_with_priority(
+            "new".into(),
+            RenderOptions::default(),
+            false,
+            RenderPriority::Interactive,
+        );
+        assert_eq!(observer.1.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_urgent_request_displaces_speculative_work_and_nothing_more() {
+        let sched: &'static RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 2)));
+        {
+            let mut state = sched.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.workers_started = 1;
+        }
+        let opts = RenderOptions::default();
+        let prefetch = sched.schedule_with_priority(
+            "flowchart LR\n  A --> B".into(),
+            opts.clone(),
+            false,
+            RenderPriority::Prefetch,
+        );
+        let _visible = sched.schedule_with_priority(
+            "flowchart LR\n  B --> C".into(),
+            opts.clone(),
+            false,
+            RenderPriority::Visible,
+        );
+        assert_eq!(sched.queued_len(), 2);
+
+        // The prefetch is displaced; the visible render keeps its place.
+        let urgent = sched.schedule_with_priority(
+            "flowchart LR\n  C --> D".into(),
+            opts.clone(),
+            false,
+            RenderPriority::Interactive,
+        );
+        assert!(
+            urgent.ready_outcome.is_none(),
+            "the urgent request is queued"
+        );
+        assert_eq!(sched.queued_len(), 2);
+        let displaced = block_on(prefetch);
+        assert!(
+            matches!(displaced.result, Err(RenderError::QueueFull { .. })),
+            "the displaced subscriber is told, got {:?}",
+            displaced.result
+        );
+
+        // With nothing speculative left, another urgent request is refused instead.
+        let mut refused = sched.schedule_with_priority(
+            "flowchart LR\n  D --> E".into(),
+            opts,
+            false,
+            RenderPriority::Interactive,
+        );
+        let outcome = refused
+            .ready_outcome
+            .take()
+            .expect("a full queue of visible work refuses");
+        assert!(matches!(outcome.result, Err(RenderError::QueueFull { .. })));
+    }
+
+    /// A second, more urgent subscriber must not inherit the tier the job was queued at.
+    #[test]
+    fn joining_a_queued_request_raises_its_priority() {
+        let sched: &'static RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 8)));
+        {
+            let mut state = sched.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.workers_started = 1;
+        }
+        let opts = RenderOptions::default();
+        let source = "flowchart LR\n  A --> B";
+        let prefetch = sched.schedule_with_priority(
+            source.into(),
+            opts.clone(),
+            false,
+            RenderPriority::Prefetch,
+        );
+        let job = Arc::clone(prefetch.job.as_ref().expect("attached"));
+        assert_eq!(job.priority(), RenderPriority::Prefetch);
+
+        let _urgent = sched.schedule_with_priority(
+            source.into(),
+            opts.clone(),
+            false,
+            RenderPriority::Interactive,
+        );
+        assert_eq!(
+            job.priority(),
+            RenderPriority::Interactive,
+            "the export joined the prefetch and lifted it"
+        );
+        assert_eq!(sched.queued_len(), 1, "still one shared job");
+    }
+
+    /// A queued render whose text the host has moved past is dropped instead of delaying what
+    /// is on screen now. The first render is big enough that the second one is still waiting
+    /// when the worker frees up.
+    #[test]
+    fn a_queued_render_past_the_queue_budget_is_dropped() {
+        // A fresh scheduler waits the documented budget; the test then shrinks it so the drop
+        // path is reached without a ten-second test.
+        assert_eq!(RenderScheduler::new(1, 8).max_queue_wait, MAX_QUEUE_WAIT);
+        let sched: &'static mut RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 8)));
+        sched.max_queue_wait = Duration::ZERO;
+        let sched: &'static RenderScheduler = sched;
+
+        let busy = format!(
+            "flowchart TD\n{}",
+            (0..300)
+                .map(|i| format!("  N{i}[Node {i}] --> N{}[Node {}]\n", i + 1, i + 1))
+                .collect::<String>()
+        );
+        let first = sched.schedule(busy, RenderOptions::default(), false);
+        let stale = sched.schedule(
+            "flowchart LR\n  A --> B".into(),
+            RenderOptions::default(),
+            false,
+        );
+
+        match block_on(stale).result {
+            Err(RenderError::QueueTimeout { waited_ms }) => {
+                assert!(waited_ms < 60_000, "a plausible wait, got {waited_ms} ms");
+            }
+            other => panic!("the late render is dropped, got {other:?}"),
+        }
+        drop(first);
     }
 
     #[test]
@@ -622,20 +1137,7 @@ mod tests {
         assert!(matches!(failed.result, Err(RenderError::Engine(_))));
         assert_eq!(sched.queued_len(), 0);
 
-        let wait = |mut sub: RenderSubscription| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut cx = Context::from_waker(Waker::noop());
-            loop {
-                if let Poll::Ready(outcome) = Pin::new(&mut sub).poll(&mut cx) {
-                    return outcome.result;
-                }
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "worker did not finish"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        };
+        let wait = |sub: RenderSubscription| block_on(sub).result;
         sched.panic_render.store(true, Ordering::Relaxed);
         assert!(matches!(wait(submit()), Err(RenderError::Engine(_))));
         assert_eq!(sched.active_len(), 0);

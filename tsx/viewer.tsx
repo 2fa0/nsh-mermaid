@@ -79,7 +79,15 @@ function isTooLargeError(error: MermaidErrorEvent | null): boolean {
 
 function isRetryableError(error: MermaidErrorEvent | null): boolean {
   if (!error) return false;
-  return error.kind === "timeout" || error.kind === "engine" || error.kind === "cancelled";
+  return (
+    error.kind === "timeout" ||
+    error.kind === "engine" ||
+    error.kind === "cancelled" ||
+    // Nothing was parsed: the queue was busy or the render waited too long. Retrying later is
+    // exactly the right move once the transcript has settled.
+    error.kind === "queue_full" ||
+    error.kind === "queue_timeout"
+  );
 }
 
 /**

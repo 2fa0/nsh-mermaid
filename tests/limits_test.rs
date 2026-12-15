@@ -54,12 +54,12 @@ fn the_source_ceiling_refuses_the_input_before_anything_parses() {
         "a refused source must not reach the cache"
     );
 
-    // Unlimited renders the same source: the ceiling is the only reason it failed.
+    // The offline budget renders the same source: the ceiling is the only reason it failed.
     let rendered = render_mermaid(
         FLOWCHART,
-        &RenderOptions::default().limits(RenderLimits::unlimited()),
+        &RenderOptions::default().limits(RenderLimits::offline()),
     )
-    .expect("unlimited renders");
+    .expect("the offline budget renders");
     assert!(rendered.svg.starts_with("<svg"));
     clear_render_cache();
 }
@@ -156,4 +156,91 @@ fn a_render_inside_its_deadline_keeps_working() {
 /// caller can cancel a render from another thread.
 fn merman_control() -> OperationControl {
     OperationControl::new()
+}
+
+/// A model can emit a healthy-looking fence whose result is thousands of boxes. The node
+/// ceiling is what stops it before the host lays out and caches the drawing.
+#[test]
+fn the_node_ceiling_refuses_a_diagram_with_too_many_nodes() {
+    let _guard = cache_lock();
+    clear_render_cache();
+    let source = "flowchart LR\n  A --> B --> C";
+    let rendered = render_mermaid(source, &RenderOptions::default()).expect("three nodes fit");
+    assert!(rendered.svg.contains("class=\"node"));
+    let strict = RenderOptions::default().max_nodes(Some(2));
+    assert!(matches!(
+        nsh_mermaid::cached_mermaid(source, &strict),
+        Err(RenderError::TooLarge(_))
+    ));
+    assert!(matches!(
+        render_mermaid(source, &strict),
+        Err(RenderError::TooLarge(_))
+    ));
+    for limit in [3, 4] {
+        let options = RenderOptions::default().max_nodes(Some(limit));
+        assert_eq!(render_mermaid(source, &options).unwrap().svg, rendered.svg);
+    }
+    clear_render_cache();
+    let err = render_mermaid_uncached(source, &strict).expect_err("three nodes exceed two");
+    match &err {
+        RenderError::TooLarge(message) => {
+            assert!(message.contains("nodes"), "{message}");
+            assert!(message.contains("2-node budget"), "{message}");
+        }
+        other => panic!("expected a node budget error, got {other:?}"),
+    }
+    assert_eq!(
+        render_cache_len(),
+        0,
+        "a refused diagram must not reach the cache"
+    );
+    clear_render_cache();
+}
+
+/// The canvas ceiling is `width * height` of the result, and a cached diagram does not get to
+/// skip it: the host still has to draw whatever the cache hands back.
+#[test]
+fn the_canvas_ceiling_applies_to_fresh_renders_and_cache_hits() {
+    let _guard = cache_lock();
+    clear_render_cache();
+    let rendered = render_mermaid(FLOWCHART, &RenderOptions::default()).expect("renders");
+    let pixels = (rendered.width.ceil() as u64) * (rendered.height.ceil() as u64);
+    assert!(pixels > 1_000, "the fixture is a real canvas, got {pixels}");
+
+    // A cache hit is subject to the same canvas ceiling as a fresh render.
+    let strict = RenderOptions::default().max_canvas_pixels(Some(pixels - 1));
+    let err = render_mermaid(FLOWCHART, &strict).expect_err("the cached canvas is too large");
+    assert!(matches!(err, RenderError::TooLarge(_)), "{err:?}");
+    assert!(err.to_string().contains("canvas"), "{err}");
+
+    // Exactly at the ceiling passes: it is a maximum, not a strict inequality.
+    let exact = RenderOptions::default().max_canvas_pixels(Some(pixels));
+    assert_eq!(
+        render_mermaid(FLOWCHART, &exact).expect("renders").svg,
+        rendered.svg
+    );
+    clear_render_cache();
+}
+
+/// "Render anyway" raises the budget; it does not remove it. Only the offline tier is
+/// unbounded, and it is a separate, explicit choice.
+#[test]
+fn the_confirmed_budget_is_larger_but_still_bounded() {
+    let source = "flowchart LR\n  A --> B --> C --> D";
+    let confirmed = RenderOptions::default().limits(RenderLimits::confirmed());
+    assert!(render_mermaid_uncached(source, &confirmed).is_ok());
+    assert!(RenderLimits::confirmed().max_source_bytes.is_some());
+    assert!(RenderLimits::confirmed().max_svg_bytes.is_some());
+    assert!(RenderLimits::confirmed().max_nodes.is_some());
+    assert!(RenderLimits::confirmed().max_canvas_pixels.is_some());
+    assert!(RenderLimits::confirmed().timeout.is_some());
+
+    // A user-confirmed budget still refuses what it always refused.
+    let tiny = RenderOptions::default()
+        .limits(RenderLimits::confirmed())
+        .max_nodes(Some(1));
+    assert!(matches!(
+        render_mermaid_uncached(source, &tiny),
+        Err(RenderError::TooLarge(_))
+    ));
 }

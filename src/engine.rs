@@ -101,7 +101,7 @@ pub fn render_mermaid_shared_controlled(
     check_source_size(trimmed, &options.limits)?;
     control_cancelled(control)?;
     if let Some(hit) = cache::get(trimmed, options) {
-        check_svg_size(&hit.svg, &options.limits)?;
+        check_cached_output(&hit, &options.limits)?;
         return Ok(hit);
     }
     let rendered = Arc::new(render_mermaid_uncached_controlled(
@@ -126,7 +126,7 @@ pub fn cached_mermaid(
     check_source_size(trimmed, &options.limits)?;
     match cache::get(trimmed, options) {
         Some(hit) => {
-            check_svg_size(&hit.svg, &options.limits)?;
+            check_cached_output(&hit, &options.limits)?;
             Ok(Some(hit))
         }
         None => Ok(None),
@@ -284,6 +284,10 @@ pub fn render_mermaid_uncached_controlled(
         .ok_or_else(|| {
             RenderError::Engine("Canvas padding produces non-finite SVG dimensions".into())
         })?;
+    // Cost ceilings on the finished canvas, before the (potentially large) SVG is styled again,
+    // base64-encoded and cached.
+    check_canvas(width, height, &options.limits)?;
+    check_nodes(&svg, &options.limits)?;
     // Browser-only mode: resolve the renderer's own colors into variables *before* any custom
     // CSS is injected. Scanning afterwards also rewrote hexes a user wrote on purpose and turned
     // hex-like selectors into `var(…)`.
@@ -345,6 +349,8 @@ fn finish_native_chart_svg(
         .ok_or_else(|| {
             RenderError::Engine("Canvas padding produces non-finite SVG dimensions".into())
         })?;
+    check_canvas(width, height, &options.limits)?;
+    check_nodes(&svg, &options.limits)?;
     let mut style = options.svg_style.clone();
     // The chart resolves its own font sizes per role during layout.
     style.font_size = None;
@@ -411,6 +417,12 @@ fn check_source_size(source: &str, limits: &RenderLimits) -> Result<(), RenderEr
     }
 }
 
+fn check_cached_output(hit: &RenderedDiagram, limits: &RenderLimits) -> Result<(), RenderError> {
+    check_svg_size(&hit.svg, limits)?;
+    check_canvas(hit.width, hit.height, limits)?;
+    check_nodes(&hit.svg, limits)
+}
+
 /// Refuses an SVG larger than the caller's ceiling before it is base64-encoded.
 fn check_svg_size(svg: &str, limits: &RenderLimits) -> Result<(), RenderError> {
     match limits.max_svg_bytes {
@@ -420,6 +432,61 @@ fn check_svg_size(svg: &str, limits: &RenderLimits) -> Result<(), RenderError> {
         }),
         _ => Ok(()),
     }
+}
+
+/// Refuses a canvas whose `width * height` exceeds the caller's ceiling.
+///
+/// Checked on cache hits as well as fresh renders: it is `O(1)` from the stored size, and it
+/// is what a host actually has to draw.
+fn check_canvas(width: f32, height: f32, limits: &RenderLimits) -> Result<(), RenderError> {
+    let Some(limit) = limits.max_canvas_pixels else {
+        return Ok(());
+    };
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Ok(());
+    }
+    let pixels = (width.ceil() as u64).saturating_mul(height.ceil() as u64);
+    if pixels > limit {
+        return Err(RenderError::TooLarge(format!(
+            "canvas is {width:.0}×{height:.0} ({pixels} points²), over the {limit}-point² budget"
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a diagram whose rendered markup holds more than the caller's node ceiling.
+fn check_nodes(svg: &str, limits: &RenderLimits) -> Result<(), RenderError> {
+    let Some(limit) = limits.max_nodes else {
+        return Ok(());
+    };
+    let nodes = count_nodes(svg);
+    if nodes > limit {
+        return Err(RenderError::TooLarge(format!(
+            "{nodes} nodes, over the {limit}-node budget"
+        )));
+    }
+    Ok(())
+}
+
+/// Counts node groups Merman marked with `class="node…"` (flowchart, class, state, ER, …).
+///
+/// The scan avoids a regex dependency and is `O(svg bytes)`; it runs once per fresh render,
+/// not per cache hit.
+fn count_nodes(svg: &str) -> usize {
+    const NEEDLE: &str = "<g class=\"node";
+    let bytes = svg.as_bytes();
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(found) = svg[from..].find(NEEDLE) {
+        let at = from + found + NEEDLE.len();
+        // `class="nodes"` (a container group) must not count as a node.
+        match bytes.get(at) {
+            Some(b'"') | Some(b' ') | Some(b'\t') | Some(b'\n') => count += 1,
+            _ => {}
+        }
+        from = at;
+    }
+    count
 }
 
 /// Reports `control`'s own terminal state, if it already has one.

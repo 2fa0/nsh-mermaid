@@ -1,6 +1,6 @@
 # 用 Rust 生成第一张 Mermaid 流程图
 
-准备好 Rust 1.97+ 和 Cargo（只有无头引擎时可以降到 1.95），首次构建需要联网下载依赖。下面固定使用 `0.6.0` 标签，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
+准备好 Rust 1.97+ 和 Cargo，首次构建需要联网下载依赖。`rust-version` 是整包级声明，Cargo 不能按 feature 降级：只开无头引擎时依赖的最低版本是 1.95，但构建仍按 1.97 检查。下面固定使用 `0.7.0` 标签，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
 
 ## 1. 创建项目
 
@@ -12,7 +12,7 @@ cd mermaid-demo
 把下面一行加到 `Cargo.toml` 已有的 `[dependencies]` 下。已有同名依赖时，替换那一行。
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.6.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.7.0", default-features = false, features = ["fast"] }
 ```
 
 ## 2. 替换 src/main.rs
@@ -60,7 +60,7 @@ let diagram = render_mermaid(source, &options)?;
 `to_png` 从 `0.4.0` 起提供，要显式打开 `png` feature：
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.6.0", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.7.0", default-features = false, features = ["fast", "png"] }
 ```
 
 ```rust

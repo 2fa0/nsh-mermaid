@@ -1,6 +1,34 @@
 # 变更记录
 
-语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。
+语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。`0.7.0` 包含破坏性 API 变更：`RenderError` 与 `RenderLimits` 已标 `#[non_exhaustive]`，此后新增失败类型或预算字段不再破坏下游，这是这一步的代价与目的。
+
+## 0.7.0 — 2026-12-15
+
+这一版不新增图表类型，修的是 0.6.0 静态审查里剩下的接入问题：身份、预算、调度顺序和导出入口。
+
+### 修复
+
+- **Markdown 适配器不再让一条消息里的多张图共用 `streamId`**：`createMermaidCodeBlockRenderer()` 按块解析身份——显式 `streamId` 回调/字符串优先，其次是 Markdown 层的 `blockId` / `id`，再次是块的 `index`（生成 `<prefix>:index:<n>`），都没有时退化为「块首行」锚点，不再整条消息共用一个 `${prefix}:mermaid`。首行写完后，追加后续行不会改变锚点；同一条消息里两块首行相同（两个 `flowchart LR`）时仍会共用锚点，这种情况下请让 Markdown 层提供 `index` 或 `blockId`。新增 `resolveMermaidStreamId()`、`mermaidBlockAnchor()`、`isBlockStreaming()` 并导出。
+- **适配器把 `revision` / `closed` 传给组件**：`TextViewCodeBlock` 新增 `id` / `blockId` / `index` / `revision` / `closed`。`revision` 作为 `streamVersion` 传入，两条消息里相同的图也能各自渲染；`closed === false` 表示该围栏仍在生成，优先于全局 `streaming` 选项。
+- **非 Mermaid 代码块的回退可控**：`renderFallback` 返回 `null` / `undefined` 时适配器不渲染任何内容，留给宿主自己的高亮实现；默认仍是纯等宽卡片，文档里写清了「`renderCodeBlock` 会接管所有语言」这一限制。
+- **「Render anyway」不再取消全部保护**：`bypassLimits={true}` 现在把预算升到确认档（`RenderLimits::confirmed()`：512 KiB 源码 / 16 MiB SVG / 96 MP 画布 / 2,000 节点 / 10 秒），而不是调用 `RenderLimits::unlimited()`。只有显式选择离线档（`RenderLimits::offline()`）才真的无上限。新增 `RenderBudget`（`Default` / `Confirmed` / `Offline`）、`RenderOptions::budget()`、`max_nodes()` 与 `max_canvas_pixels()`。
+- **新增节点数与画布预算**：默认 500 节点、24 MP 画布。节点数在渲染完成后按 SVG 的 `class="node"` 分组计数（不覆盖不画节点组的时序/饼图，这些由图幅与画布预算约束）；节点数和画布预算在新建渲染和缓存命中两条路径上都检查。超限返回 `RenderError::TooLarge`，不再让模型生成的一张巨图拖到宿主去布局和缓存。
+- **调度器按优先级出队**：`RenderScheduler` 的队列从纯 FIFO 改为 `RenderPriority`（`Prefetch` < `Normal` < `Visible` < `Interactive`）排序，同级按入队时间，`MermaidView` 里正在生成的围栏和用户确认重试的图用 `Interactive`，其余用 `Visible`。排队中的任务每等 `PRIORITY_AGING`（750 ms）提升一档，上限是 `Visible`：历史任务不会因等待时间长而超过交互任务（此前每等一档就跳到 `Interactive`，积压 750 ms 后整个队列退化成 FIFO）。新增 `schedule_with_priority()`；同一份源码的在途合并会把任务优先级提到订阅者里最高的那个。
+- **队列满与队列超时变成结构化错误**：队列满返回 `RenderError::QueueFull { queued, limit }`（不再伪装成 `Engine` 字符串）；只有 `Prefetch` / `Normal` 的推测性渲染可以被挤掉，`Visible` 的视图渲染不会被为了腾位子而失败。工作线程取任务时优先清理等待达到 `MAX_QUEUE_WAIT`（10 秒）的请求，以 `RenderError::QueueTimeout { waited_ms }` 结束，不再去渲染已经被替换掉的文本。
+- **队列拒绝自动重试**：视图拿到 `queue_full` / `queue_timeout` 不是立刻画错误卡片，而是以 250 ms 起步、翻倍退避最多重试 5 次，期间保持占位符或上一张图；文本更新会取消重试。导出遇到同样的拒绝最多尝试 3 次（含首次）。
+- **导出走同一个调度器**：`MermaidBridge::get_svg()` / `export_png_base64()` 改为经 `RenderScheduler` 以 `Interactive` 优先级渲染（命中共享缓存），不再另开一条 `blocking()` 直连 `render_mermaid_shared()` 的路径；PNG 光栅化保留在阻塞池上，但排进独立的 `raster_gate()`（并发 1），内存峰值不再和图表布局抢名额。
+- **`onError.kind` 补两个取值**：`queue_full` 与 `queue_timeout`；`<MermaidViewer>` 把它们当作可重试错误，显示 `Retry`。
+- **公开 API 加上 `#[non_exhaustive]`**：`RenderError` 与 `RenderLimits` 现在要求下游匹配带通配分支、构造走 builder。0.7.0 之前新增变体会破坏下游编译，之后不会。
+- **文档里的 MSRV 与包声明一致**：`rust-version` 是整包级声明，Cargo 无法按 feature 降级，所以包声明 1.97；README 与快速开始不再写「无头引擎可以降到 1.95」，而是说明代码本身只需 1.88/1.95，但构建仍按 1.97 检查。
+
+### 变更
+
+- `RenderLimits::unlimited()` 标记 `#[deprecated]`，改用 `RenderLimits::offline()`（行为不变，只是说出"无上限只属于离线批处理"）。
+- 默认预算新增节点数与画布上限：超过 500 节点或 24 MP 的图在 0.7.0 会被拒绝，需要用户点 "Render anyway"（升到确认档）或在宿主里放宽预算。这是行为变更，不只是修复。
+
+### 已知限制
+
+- **Web / WASM 仍是同步渲染**：`wasm32` 分支没有 Worker，`MermaidView` 的未命中渲染依旧在引擎线程上直接完成。原生端已经走调度器。网页端首次渲染仍可能卡顿。
 
 ## 0.6.0 — 2026-12-15
 

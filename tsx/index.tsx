@@ -28,6 +28,8 @@ export type MermaidErrorKind =
   | "too_large"
   | "timeout"
   | "cancelled"
+  | "queue_full"
+  | "queue_timeout"
   | "parse"
   | "engine";
 
@@ -143,7 +145,14 @@ export interface MermaidDiagramProps {
    * still being written keeps the previous diagram instead of reporting an error.
    */
   onError?: (event: MermaidErrorEvent) => void;
-  /** Bypass default source/SVG/timeout limits for large diagrams requested explicitly by the user. */
+  /**
+   * Ask for the confirmed budget instead of the default one: 512 KiB source, 16 MiB SVG,
+   * 96 MP canvas, 2,000 nodes and 10 seconds instead of 128 KiB / 4 MiB / 24 MP / 500 / 2 s.
+   *
+   * Every ceiling still applies — "render anyway" raises the limits, it does not remove them.
+   * Only `RenderLimits::offline()` on the Rust side is unbounded, for batch jobs that own
+   * their input.
+   */
   bypassLimits?: boolean;
   /** Accessible label for screen readers. */
   label?: string;
@@ -222,9 +231,15 @@ export {
 } from "./bridge";
 export { MermaidViewer, type MermaidViewerProps } from "./viewer";
 export {
-  createMermaidCodeBlockRenderer,
+  isBlockStreaming,
   isMermaidLanguage,
-  type MermaidCodeBlockOptions,
+  mermaidBlockAnchor,
+  resolveMermaidStreamId,
+  type MermaidIdentityOptions,
   type TextViewCodeBlock,
+} from "./block-identity";
+export {
+  createMermaidCodeBlockRenderer,
+  type MermaidCodeBlockOptions,
 } from "./text-view";
 export { MermaidView };

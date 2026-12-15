@@ -25,16 +25,16 @@ Powered by [Merman](https://github.com/Latias94/merman) (`0.12.4`) with a [`beau
 
 ## Pick Your Entry Point
 
-Requires **Rust 1.97+** (1.95 for headless-only builds) with no browser or Node.js runtime:
+Requires **Rust 1.97+**. `rust-version` is a package-level declaration that Cargo cannot lower per feature: the headless-only dependency floor is 1.95, but the package is checked against 1.97. No browser or Node.js runtime:
 
 | Use case | Install | Guide |
 | --- | --- | --- |
-| **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.6.0` | [NSH Integration Guide](docs/nsh.md) |
-| **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { version = "0.6", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
+| **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.7.0` | [NSH Integration Guide](docs/nsh.md) |
+| **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { version = "0.7", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
 | **Standalone CLI / worker** (terminal preview, CI export, Go / Python / Node.js) | Download [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) or `--features "fast,cli,png"` | [CLI & Worker Guide](docs/cli.md) |
 
 - **`resvg`-safe by default**: Uses `SvgPipeline::resvg_safe()` (no `<foreignObject>`), pure-Rust sRGB color mixing, automatic `viewBox` padding, and transparent canvas support.
-- **Built for AI streaming & concurrency**: Streaming debounce retains the last valid diagram; bounded `RenderScheduler` deduplicates in-flight renders and cancels on last subscriber drop; 64-entry / 16 MiB zero-copy `Arc` LRU cache with default 128 KiB / 4 MiB / 2s budgets.
+- **Built for AI streaming & concurrency**: Streaming debounce retains the last valid diagram; bounded `RenderScheduler` orders its queue by `RenderPriority`, deduplicates in-flight renders, cancels on last subscriber drop, and reports queue pressure as structured `QueueFull` / `QueueTimeout` errors; 64-entry / 16 MiB zero-copy `Arc` LRU cache with tiered budgets (128 KiB source / 4 MiB SVG / 24 MP canvas / 500 nodes / 2 s by default — "render anyway" raises them, it does not remove them).
 - **Native XY Chart pipeline**: Dedicated `xychart-beta` renderer with rounded bars, smooth curves, dot grid, monochromatic series palettes, plus optional CSS-variable web theming and pure-CSS `:hover` tooltips.
 
 ---
@@ -83,7 +83,7 @@ export function DiagramCard({ code }: { code: string }) {
 
 ```toml
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.6.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.7.0", default-features = false, features = ["fast"] }
 ```
 
 ```rust
@@ -146,7 +146,7 @@ Also supports **Mono Mode** (derive a full palette from just `bg` + `fg`) and di
 - [Rust Quick Start](docs/quickstart-rust.md): headless SVG / PNG / terminal output, Shiki themes, XY charts, troubleshooting
 - [CLI & Worker Guide](docs/cli.md): prebuilt downloads, file/pipe options, NDJSON worker, `strict` diagnostic mode
 - [Compatibility Matrix](docs/compatibility.md): diagram coverage, runnable samples, visual checks, font notes
-- [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.5 -> 0.6`)
+- [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.6 -> 0.7`)
 
 ### Feature Flags
 

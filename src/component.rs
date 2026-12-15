@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nsh_core::element::{Arg, JsHost, JsIn, JsKind, JsOwned, JsValue, PropError, TsTypes};
 use nsh_core::prelude::*;
@@ -7,13 +7,15 @@ use nsh_core::{JsonValue, element::Callback};
 
 use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 use crate::diagnostic::Diagnostic;
+#[cfg(target_arch = "wasm32")]
+use crate::engine;
 #[cfg(any(test, target_arch = "wasm32"))]
 use crate::engine::OperationControl;
-use crate::engine::{self, RenderedDiagram, cached_mermaid};
+use crate::engine::{RenderedDiagram, cached_mermaid};
 use crate::error::RenderError;
 use crate::layout::{DisplayBounds, display_size};
-use crate::options::{RenderOptionOverrides, RenderOptions};
-use crate::render_task::{self, Seq};
+use crate::options::{RenderLimits, RenderOptionOverrides, RenderOptions};
+use crate::render_task::{self, RenderPriority, Seq};
 use crate::stream::{Commit, ViewContent, ViewState};
 use crate::theme::MermaidTheme;
 
@@ -157,7 +159,7 @@ impl JsValue for MermaidRenderReport {
 
 impl JsValue for MermaidErrorReport {
     fn ts_type(_types: &mut TsTypes) -> String {
-        "(event: { kind: \"empty\" | \"no_diagram\" | \"source_too_large\" | \"output_too_large\" | \"too_large\" | \"timeout\" | \"cancelled\" | \"parse\" | \"engine\"; message: string; parserMessage?: string; code?: string; help?: string; line?: number; column?: number }) => void"
+        "(event: { kind: \"empty\" | \"no_diagram\" | \"source_too_large\" | \"output_too_large\" | \"too_large\" | \"timeout\" | \"cancelled\" | \"queue_full\" | \"queue_timeout\" | \"parse\" | \"engine\"; message: string; parserMessage?: string; code?: string; help?: string; line?: number; column?: number }) => void"
             .into()
     }
 
@@ -241,6 +243,8 @@ fn error_kind(error: &RenderError, diagnostic: Option<&Diagnostic>) -> &'static 
         RenderError::TooLarge(_) => "too_large",
         RenderError::Timeout => "timeout",
         RenderError::Cancelled => "cancelled",
+        RenderError::QueueFull { .. } => "queue_full",
+        RenderError::QueueTimeout { .. } => "queue_timeout",
         RenderError::Engine(_) => {
             if diagnostic.is_some() {
                 "parse"
@@ -315,6 +319,7 @@ struct RenderJob {
     seq: u64,
     commit: Commit,
     options: RenderOptions,
+    priority: RenderPriority,
     target: RenderTarget,
 }
 
@@ -371,7 +376,9 @@ fn view_options(props: &MermaidViewProps) -> RenderOptions {
             font_size: props.font_size.get(),
         });
     if props.bypass_limits.get() {
-        opts.limits(crate::options::RenderLimits::unlimited())
+        // "Render anyway" raises the budget; it never removes it. The offline tier is for batch
+        // jobs that own their input, not for a fence a model wrote.
+        opts.limits(crate::options::RenderLimits::confirmed())
     } else {
         opts
     }
@@ -428,24 +435,100 @@ fn report(
     }
 }
 
+/// How urgent a view's render is.
+///
+/// A fence that is still being generated, or a diagram the user explicitly asked to render
+/// again (`bypass_limits`), is what someone is watching; anything else is a mounted diagram
+/// and must not get in front of it.
+fn render_priority(commit: &Commit, options: &RenderOptions) -> RenderPriority {
+    // The exact confirmed tier, not "any budget that is not the default": a host that sets its
+    // own ceilings for every diagram is not pressing "Render anyway" on all of them.
+    let retried = options.limits == RenderLimits::confirmed();
+    if commit.streaming || retried {
+        RenderPriority::Interactive
+    } else {
+        RenderPriority::Visible
+    }
+}
+
+/// Whether the queue answered "not now" rather than "this diagram is broken".
+///
+/// A refusal nothing was parsed for is not an error a view should paint over a diagram: it is
+/// worth another attempt once the backlog moves.
+#[cfg(not(target_arch = "wasm32"))]
+fn is_queue_rejection(result: &Result<Arc<RenderedDiagram>, RenderError>) -> bool {
+    matches!(
+        result,
+        Err(RenderError::QueueFull { .. } | RenderError::QueueTimeout { .. })
+    )
+}
+
+/// How long the first retry of a queue-rejected render waits; doubled for each attempt after.
+#[cfg(not(target_arch = "wasm32"))]
+const QUEUE_RETRY_BACKOFF: Duration = Duration::from_millis(250);
+
+/// The longest a retry waits between attempts.
+#[cfg(not(target_arch = "wasm32"))]
+const QUEUE_RETRY_MAX_BACKOFF: Duration = Duration::from_secs(2);
+
+/// How many times a queue-rejected view render is retried before the failure is shown.
+#[cfg(not(target_arch = "wasm32"))]
+const QUEUE_RETRY_ATTEMPTS: u32 = 5;
+
 /// Starts the render for `job` on the dedicated [`render_task::scheduler()`] without occupying
 /// `nsh_core::blocking` while queued.
+///
+/// The priority is the difference between a transcript that feels alive and one that stalls:
+/// the fence being generated (and a diagram the user retried) is [`RenderPriority::Interactive`],
+/// while diagrams that are merely mounted are [`RenderPriority::Visible`] and cannot get in
+/// front of it.
 #[cfg(not(target_arch = "wasm32"))]
 fn start_render(job: RenderJob) -> Spawned<()> {
     let RenderJob {
         seq,
         commit,
         options,
+        priority,
         target,
     } = job;
-    let subscription =
-        render_task::scheduler().schedule(commit.code.clone(), options, commit.streaming);
+    let streaming = commit.streaming;
+    let subscription = render_task::scheduler().schedule_with_priority(
+        commit.code.clone(),
+        options.clone(),
+        streaming,
+        priority,
+    );
     spawn(async move {
-        let outcome = subscription.await;
+        let mut outcome = subscription.await;
+        let mut backoff = QUEUE_RETRY_BACKOFF;
+        for _ in 0..QUEUE_RETRY_ATTEMPTS {
+            if !is_queue_rejection(&outcome.result) {
+                break;
+            }
+            // A queue refusal is "not now", not "this diagram is broken". Retry while the view
+            // still wants this text, so a saturated queue never paints an error over a diagram
+            // that would have rendered a moment later. A newer request drops this one the usual
+            // way: `deliver` refuses a stale seq, and replacing `PendingRender` cancels the task.
+            if !target.request.with(|request| request.is_current(seq)) {
+                return;
+            }
+            timer(backoff).await;
+            backoff = (backoff * 2).min(QUEUE_RETRY_MAX_BACKOFF);
+            outcome = render_task::scheduler()
+                .schedule_with_priority(commit.code.clone(), options.clone(), streaming, priority)
+                .await;
+        }
         deliver(seq, &commit, outcome.result, outcome.diagnostic, target);
     })
 }
 
+/// The web build has no Worker, so there is no background path to schedule: the render runs
+/// synchronously on the engine thread and the result is delivered in the same turn.
+///
+/// Known limitation, not an oversight: the native builds use the scheduler above. Splitting
+/// this needs a Web Worker (or wasm threads) and a transferable SVG, which is its own piece of
+/// work. What is here keeps the debounce between the streaming text and the render, so a
+/// token-by-token feed still collapses into one render per quiet window.
 #[cfg(target_arch = "wasm32")]
 fn start_render(job: RenderJob) -> Spawned<()> {
     let RenderJob {
@@ -453,6 +536,7 @@ fn start_render(job: RenderJob) -> Spawned<()> {
         commit,
         options,
         target,
+        ..
     } = job;
     let control = engine::control(&options);
     let result = engine::render_mermaid_shared_controlled(&commit.code, &options, &control);
@@ -574,7 +658,12 @@ pub struct MermaidViewProps {
     ///
     /// TSX: `onError?: (event: MermaidErrorEvent) => void`.
     pub on_error: Prop<Option<MermaidErrorReport>>,
-    /// Bypass default source/SVG/timeout limits for large diagrams requested explicitly by the user.
+    /// Ask for the confirmed budget instead of the default one (TSX `bypassLimits`).
+    ///
+    /// It raises the ceilings — 512 KiB source / 16 MiB SVG / 96 MP canvas / 2,000 nodes /
+    /// 10 s instead of 128 KiB / 4 MiB / 24 MP / 500 / 2 s — and keeps every one of them.
+    /// Set from the UI when the user presses "Render anyway"; the unbounded tier
+    /// (`RenderLimits::offline()`) is for batch jobs that own their input.
     #[prop(default = false)]
     pub bypass_limits: Prop<bool>,
 }
@@ -687,10 +776,12 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         match cached_mermaid(&commit.code, &options) {
             Ok(None) => {
                 rendered.set(gap);
+                let priority = render_priority(&commit, &options);
                 let job = RenderJob {
                     seq,
                     commit,
                     options,
+                    priority,
                     target,
                 };
                 let task = start_render(job);
@@ -917,14 +1008,15 @@ fn parse_bridge_options(raw_json: &str) -> (RenderOptions, f32) {
         .and_then(JsonValue::as_bool)
         .unwrap_or(false)
     {
-        opts.limits(crate::options::RenderLimits::unlimited())
+        // The user pressed "Render anyway": higher ceilings, still bounded.
+        opts.limits(crate::options::RenderLimits::confirmed())
     } else {
         opts
     };
     (opts, scale)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "png", not(target_arch = "wasm32")))]
 async fn run_bridge_work(
     work: impl FnOnce() -> Result<String, String> + Send + 'static,
     failed_msg: &'static str,
@@ -934,12 +1026,53 @@ async fn run_bridge_work(
         .unwrap_or_else(|_| Err(failed_msg.to_owned()))
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(feature = "png", target_arch = "wasm32"))]
 async fn run_bridge_work(
     work: impl FnOnce() -> Result<String, String> + Send + 'static,
     _failed_msg: &'static str,
 ) -> Result<String, String> {
     work()
+}
+
+/// Renders an export request through the same scheduler as the views.
+///
+/// Before this, `MermaidBridge` went straight to the engine on the blocking pool: the global
+/// concurrency budget only governed `MermaidView`, so an export could lay out a diagram at the
+/// same time as a viewer and double the peak cost. An export is [`RenderPriority::Interactive`]
+/// because a person pressed the button, and it still hits the shared cache first — the scheduled
+/// render consults it before parsing.
+#[cfg(not(target_arch = "wasm32"))]
+async fn render_for_export(
+    code: String,
+    opts: RenderOptions,
+) -> Result<Arc<RenderedDiagram>, String> {
+    // Same reasoning as a view: a full queue is "not now", and a person is waiting on this.
+    let mut delay = Duration::from_millis(300);
+    for attempt in 0..3 {
+        let outcome = render_task::scheduler()
+            .schedule_with_priority(
+                code.clone(),
+                opts.clone(),
+                false,
+                RenderPriority::Interactive,
+            )
+            .await;
+        if !is_queue_rejection(&outcome.result) || attempt == 2 {
+            return outcome.result.map_err(|err| err.to_string());
+        }
+        timer(delay).await;
+        delay *= 3;
+    }
+    Err("render queue stayed full".to_owned())
+}
+
+/// The web build has no worker threads; the export runs on the engine thread as before.
+#[cfg(target_arch = "wasm32")]
+async fn render_for_export(
+    code: String,
+    opts: RenderOptions,
+) -> Result<Arc<RenderedDiagram>, String> {
+    engine::render_mermaid_shared(&code, &opts).map_err(|err| err.to_string())
 }
 
 /// Native bridge exposed to TSX for on-demand SVG and PNG export without serializing markup
@@ -960,27 +1093,25 @@ impl MermaidBridge {
 
     /// Returns the rendered SVG markup for `code` (hitting the shared LRU cache when available).
     pub async fn get_svg(code: String, options_json: String) -> Result<String, String> {
-        run_bridge_work(
-            move || {
-                let (opts, _) = parse_bridge_options(&options_json);
-                engine::render_mermaid_shared(&code, &opts)
-                    .map(|diagram| diagram.svg.clone())
-                    .map_err(|err| err.to_string())
-            },
-            "SVG export task failed",
-        )
-        .await
+        render_for_export(code, parse_bridge_options(&options_json).0)
+            .await
+            .map(|diagram| diagram.svg.clone())
     }
 
     /// Rasterizes `code` to a Base64-encoded PNG data URI (`data:image/png;base64,...`).
     pub async fn export_png_base64(code: String, options_json: String) -> Result<String, String> {
         #[cfg(feature = "png")]
         {
+            // Layout goes through the scheduler like any render; only the rasterization runs on
+            // the blocking pool, behind its own gate: its memory profile (a full RGBA buffer)
+            // is different from Mermaid's, so it gets a budget of its own instead of sharing the
+            // render one.
+            let (opts, scale) = parse_bridge_options(&options_json);
+            let diagram = render_for_export(code, opts).await?;
             run_bridge_work(
                 move || {
-                    let (opts, scale) = parse_bridge_options(&options_json);
-                    let diagram = engine::render_mermaid_shared(&code, &opts)
-                        .map_err(|err| err.to_string())?;
+                    let gate = render_task::raster_gate();
+                    let _permit = gate.acquire(|| false);
                     let png_bytes = diagram.to_png(scale).map_err(|err| err.to_string())?;
                     Ok(format!(
                         "data:image/png;base64,{}",

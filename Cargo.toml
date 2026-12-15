@@ -1,10 +1,11 @@
 [package]
 name = "nsh-mermaid"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 # The crate code needs 1.88; the dependencies lift it: `merman 0.12` needs 1.95 for the
 # headless engine, and the `nsh` feature's `nsh-core 0.9` needs 1.97. Cargo applies
-# `rust-version` to the package as a whole, so it reports the highest of the three.
+# `rust-version` to the package as a whole and cannot lower it per feature, so it reports the
+# highest of the three. The READMEs say the same thing instead of promising 1.95.
 rust-version = "1.97"
 license = "Apache-2.0"
 repository = "https://github.com/2fa0/nsh-mermaid"

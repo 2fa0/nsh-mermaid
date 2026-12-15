@@ -148,6 +148,11 @@ fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>
         | RenderError::OutputTooLarge { .. }
         | RenderError::TooLarge(_) => (named("too_large"), None, None),
         RenderError::Timeout | RenderError::Cancelled => (named("render_cancelled"), None, None),
+        // The CLI renders synchronously and never queues; these can only arrive from a host
+        // that reused the structured error, and they describe a busy scheduler.
+        RenderError::QueueFull { .. } | RenderError::QueueTimeout { .. } => {
+            (named("queue_busy"), None, None)
+        }
         RenderError::Engine(_) => match diagnose(code) {
             Some(diagnostic) => (
                 diagnostic.code.or_else(|| named("render_error")),
@@ -156,6 +161,9 @@ fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>
             ),
             None => (named("render_error"), None, None),
         },
+        // `RenderError` is `#[non_exhaustive]`: a failure added later still gets a stable code
+        // instead of breaking this match.
+        _ => (named("render_error"), None, None),
     }
 }
 

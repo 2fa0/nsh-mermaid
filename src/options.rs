@@ -21,10 +21,44 @@ pub const DEFAULT_MAX_SOURCE_BYTES: usize = 128 * 1024;
 /// string, not two.
 pub const DEFAULT_MAX_SVG_BYTES: usize = 4 * 1024 * 1024;
 
+/// Default cap on the nodes one SVG may contain (500).
+///
+/// Counted on the rendered markup (groups carrying `class="node"`), so it also covers node
+/// families a caller never named: a model that emits thousands of boxes is refused before the
+/// host has to lay out and cache the result. Families that draw no node groups (sequence,
+/// pie, …) are governed by the byte and canvas budgets instead.
+pub const DEFAULT_MAX_NODES: usize = 500;
+
+/// Default cap on the diagram canvas in logical points squared (24 MP).
+///
+/// `width * height` of the rendered `viewBox`. A rasterizer asked for this diagram at scale 2
+/// allocates four times this many pixels, which is why the cap sits well under the PNG
+/// rasterizer's own 16 MP ceiling: the point canvas is the diagram's own size, not one
+/// export's raster.
+pub const DEFAULT_MAX_CANVAS_PIXELS: u64 = 24_000_000;
+
 /// Default wall-clock budget for one render, from parse to finished SVG (2 seconds).
 ///
 /// Enforced by Merman at its own checkpoints; see [`RenderLimits`].
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Source ceiling of the confirmed budget (512 KiB).
+///
+/// "Render anyway" raises the ceiling; it does not remove it. An untrusted fence is still an
+/// untrusted fence after a user pressed a button.
+pub const CONFIRMED_MAX_SOURCE_BYTES: usize = 512 * 1024;
+
+/// SVG ceiling of the confirmed budget (16 MiB).
+pub const CONFIRMED_MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
+
+/// Node ceiling of the confirmed budget (2,000).
+pub const CONFIRMED_MAX_NODES: usize = 2_000;
+
+/// Canvas ceiling of the confirmed budget (96 MP).
+pub const CONFIRMED_MAX_CANVAS_PIXELS: u64 = 96_000_000;
+
+/// Time budget of the confirmed budget (10 seconds).
+pub const CONFIRMED_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Resource budget for a single render.
 ///
@@ -41,27 +75,98 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
 ///   checkpoints (cooperative cancellation), so an operation can overrun by the work between
 ///   two of them. Tripping it is reported as
 ///   [`RenderError::Timeout`](crate::RenderError::Timeout).
+/// * `max_nodes` — node count of the finished SVG, reported as
+///   [`RenderError::TooLarge`](crate::RenderError::TooLarge). Enforced when a diagram is
+///   rendered; a cache hit is admitted by the byte and canvas ceilings instead, which cost
+///   `O(1)` to check.
+/// * `max_canvas_pixels` — `width * height` of the finished `viewBox`, reported as
+///   [`RenderError::TooLarge`](crate::RenderError::TooLarge). Enforced on cache hits too.
 ///
 /// Limits are not part of the cache key: the same source under the same style renders the
 /// same bytes, whichever budget admitted it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub struct RenderLimits {
     /// Maximum source size in bytes, after trimming.
     pub max_source_bytes: Option<usize>,
     /// Maximum generated SVG size in bytes.
     pub max_svg_bytes: Option<usize>,
+    /// Maximum number of nodes in the rendered SVG.
+    pub max_nodes: Option<usize>,
+    /// Maximum `width * height` of the rendered canvas, in logical points squared.
+    pub max_canvas_pixels: Option<u64>,
     /// Deadline for the whole render operation.
     pub timeout: Option<Duration>,
 }
 
+/// Which budget a request runs under.
+///
+/// Two named tiers instead of "default or nothing": a user pressing **Render anyway** in the
+/// UI raises the ceilings ([`RenderBudget::Confirmed`]), and only a batch job that controls its
+/// own input — the offline tier — renders without them at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum RenderBudget {
+    /// What an untrusted AI-generated fence gets: 128 KiB source, 4 MiB SVG, 24 MP canvas,
+    /// 500 nodes, 2 s.
+    #[default]
+    Default,
+    /// What the user asked for explicitly: 512 KiB source, 16 MiB SVG, 96 MP canvas, 2,000
+    /// nodes, 10 s. Still bounded.
+    Confirmed,
+    /// No ceilings: offline batch jobs whose input the caller produced itself.
+    Offline,
+}
+
+impl RenderBudget {
+    /// The [`RenderLimits`] this tier stands for.
+    pub const fn limits(self) -> RenderLimits {
+        match self {
+            Self::Default => RenderLimits {
+                max_source_bytes: Some(DEFAULT_MAX_SOURCE_BYTES),
+                max_svg_bytes: Some(DEFAULT_MAX_SVG_BYTES),
+                max_nodes: Some(DEFAULT_MAX_NODES),
+                max_canvas_pixels: Some(DEFAULT_MAX_CANVAS_PIXELS),
+                timeout: Some(DEFAULT_TIMEOUT),
+            },
+            Self::Confirmed => RenderLimits {
+                max_source_bytes: Some(CONFIRMED_MAX_SOURCE_BYTES),
+                max_svg_bytes: Some(CONFIRMED_MAX_SVG_BYTES),
+                max_nodes: Some(CONFIRMED_MAX_NODES),
+                max_canvas_pixels: Some(CONFIRMED_MAX_CANVAS_PIXELS),
+                timeout: Some(CONFIRMED_TIMEOUT),
+            },
+            Self::Offline => RenderLimits::offline(),
+        }
+    }
+}
+
 impl RenderLimits {
     /// No ceilings at all, for offline batch jobs that control their own input.
-    pub const fn unlimited() -> Self {
+    pub const fn offline() -> Self {
         Self {
             max_source_bytes: None,
             max_svg_bytes: None,
+            max_nodes: None,
+            max_canvas_pixels: None,
             timeout: None,
         }
+    }
+
+    /// The user-confirmed tier: higher ceilings, every one of them still enforced.
+    pub const fn confirmed() -> Self {
+        RenderBudget::Confirmed.limits()
+    }
+
+    /// The unbounded tier under its old name.
+    ///
+    /// Kept so existing call sites compile; new code says [`offline`](Self::offline), which
+    /// spells out that no ceilings is a choice for batch jobs, not a button in a chat UI.
+    #[deprecated(
+        since = "0.7.0",
+        note = "use `RenderLimits::offline()`: unbounded rendering is for batch jobs that own their input"
+    )]
+    pub const fn unlimited() -> Self {
+        Self::offline()
     }
 
     /// Keeps the default byte ceilings and drops the time budget.
@@ -75,11 +180,7 @@ impl RenderLimits {
 
 impl Default for RenderLimits {
     fn default() -> Self {
-        Self {
-            max_source_bytes: Some(DEFAULT_MAX_SOURCE_BYTES),
-            max_svg_bytes: Some(DEFAULT_MAX_SVG_BYTES),
-            timeout: Some(DEFAULT_TIMEOUT),
-        }
+        RenderBudget::Default.limits()
     }
 }
 
@@ -294,6 +395,24 @@ impl RenderOptions {
         self
     }
 
+    /// Sets the rendered node ceiling; `None` removes it.
+    pub fn max_nodes(mut self, max: Option<usize>) -> Self {
+        self.limits.max_nodes = max;
+        self
+    }
+
+    /// Sets the canvas ceiling in logical points squared; `None` removes it.
+    pub fn max_canvas_pixels(mut self, max: Option<u64>) -> Self {
+        self.limits.max_canvas_pixels = max;
+        self
+    }
+
+    /// Replaces the budget with one of the named tiers (see [`RenderBudget`]).
+    pub fn budget(mut self, budget: RenderBudget) -> Self {
+        self.limits = budget.limits();
+        self
+    }
+
     /// Injects custom CSS rules into the rendered SVG `<style>` block.
     pub fn custom_css(mut self, css: impl Into<String>) -> Self {
         self.svg_style.custom_css = Some(css.into());
@@ -462,6 +581,44 @@ impl RenderOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_named_tiers_escalate_instead_of_removing_ceilings() {
+        let default = RenderBudget::Default.limits();
+        let confirmed = RenderBudget::Confirmed.limits();
+        assert_eq!(default, RenderLimits::default());
+        assert_eq!(default.max_source_bytes, Some(DEFAULT_MAX_SOURCE_BYTES));
+        assert_eq!(default.max_nodes, Some(DEFAULT_MAX_NODES));
+        assert_eq!(default.max_canvas_pixels, Some(DEFAULT_MAX_CANVAS_PIXELS));
+
+        // Every confirmed ceiling is higher, and none of them is gone.
+        assert!(confirmed.max_source_bytes > default.max_source_bytes);
+        assert!(confirmed.max_svg_bytes > default.max_svg_bytes);
+        assert!(confirmed.max_nodes > default.max_nodes);
+        assert!(confirmed.max_canvas_pixels > default.max_canvas_pixels);
+        assert!(confirmed.timeout > default.timeout);
+        assert!(confirmed.max_svg_bytes.is_some());
+        assert!(confirmed.max_canvas_pixels.is_some());
+
+        // Only the offline tier is without ceilings, and it stays that way.
+        let offline = RenderBudget::Offline.limits();
+        assert_eq!(offline, RenderLimits::offline());
+        assert_eq!(offline.max_source_bytes, None);
+        assert_eq!(offline.timeout, None);
+
+        // The builders touch one ceiling each.
+        let options = RenderOptions::default()
+            .max_nodes(Some(10))
+            .max_canvas_pixels(Some(1_000));
+        assert_eq!(options.limits.max_nodes, Some(10));
+        assert_eq!(options.limits.max_canvas_pixels, Some(1_000));
+        assert_eq!(
+            RenderOptions::default()
+                .budget(RenderBudget::Confirmed)
+                .limits,
+            RenderLimits::confirmed()
+        );
+    }
 
     #[test]
     fn color_overrides_merge_cleanly_over_active_theme() {

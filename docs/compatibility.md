@@ -91,14 +91,14 @@ NSH 应用（需要原生组件和 `theme="auto"` 跟随深浅色）：
 
 ```toml
 [dependencies]
-nsh-mermaid = "0.6"
+nsh-mermaid = "0.7"
 ```
 
 纯 Rust 无头调用（不需要 NSH 运行时；要 PNG 再加 `png`）：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.6", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { version = "0.7", default-features = false, features = ["fast", "png"] }
 ```
 
 两段分开写是有意的：同一份 `[dependencies]` 里放两行 `nsh-mermaid` 会重复键，复制过来直接编译失败。
@@ -108,6 +108,21 @@ nsh-mermaid = { version = "0.6", default-features = false, features = ["fast", "
 0.5.0 把 `MermaidViewProps` 扩到 33 个字段：`on_render` / `on_error`（TSX `onRender` / `onError`）。同一版里 `ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`，`ViewState::content()` 接收 `Result<Arc<RenderedDiagram>, RenderError>`。
 
 0.6.0 把 `MermaidViewProps` 扩到 34 个字段，新增 `bypass_limits`（TSX `bypassLimits`）；同时把 `RenderError` 细分为 `SourceTooLarge { bytes, limit }`、`OutputTooLarge { bytes, limit }`、`Timeout` 与 `Cancelled`，并在 `onError` 事件里新增 `kind` 字段。完整升级说明见 [CHANGELOG.md](../CHANGELOG.md)。
+
+### 0.7.0
+
+`MermaidViewProps` 没有变，TSX 组件属性也没有变；变化集中在预算、错误和调度器：
+
+- `RenderError` 新增 `QueueFull { queued, limit }` 与 `QueueTimeout { waited_ms }`，并标记 `#[non_exhaustive]`。升级到 0.7.0 时，穷尽匹配 `RenderError` 的代码需要补一个 `_` 分支；`onError.kind` 新增对应取值 `queue_full` / `queue_timeout`。
+- `RenderLimits` 新增 `max_nodes` 与 `max_canvas_pixels` 两个公开字段，并标记 `#[non_exhaustive]`：用字段字面量构造 `RenderLimits` 的代码改为 `RenderOptions::limits()` / `.max_nodes()` / `.max_canvas_pixels()` / `RenderBudget::limits()`。同样，这是最后一次因为“新增预算字段”而需要改下游构造。
+- `RenderLimits::unlimited()` 标记 `#[deprecated]`，改用 `RenderLimits::offline()`：无上限只属于离线批处理。`bypassLimits` / `bypass_limits` 从“取消限制”改为“升到确认档”（`RenderLimits::confirmed()`）。
+- 默认预算新增节点数与画布上限（500 节点 / 24 MP）。超过的图在 0.7.0 会返回 `too_large`，需要用户点 “Render anyway” 或宿主放宽预算：这是行为变更，不只是修复。
+- `RenderScheduler::schedule()` 保持原签名（等价于 `RenderPriority::Normal`），新增 `schedule_with_priority()`；导出桥改走同一个调度器，`MermaidBridge::get_svg()` / `export_png_base64()` 的签名不变。
+- 适配器新增 `resolveMermaidStreamId()` / `mermaidBlockAnchor()` / `isBlockStreaming()` 三个导出函数；`TextViewCodeBlock` 新增可选字段 `id` / `blockId` / `index` / `revision` / `closed`。默认渲染出的 `streamId` 从一条消息共用一个变成每块一个，宿主无需改动就能拿到新行为。
+
+### 关于 1.0 前的 API 稳定性
+
+Cargo 的默认版本约束 `"0.6"` 不会自动升级到 0.7.0。升级前请按上面的说明调整错误匹配和预算构造，再把依赖版本改为 `"0.7"`。
 
 ## 发现差异怎么办
 

@@ -98,15 +98,18 @@ pub use engine::{
 pub use error::RenderError;
 pub use layout::{DisplayBounds, SizeError, display_size};
 pub use options::{
+    CONFIRMED_MAX_CANVAS_PIXELS, CONFIRMED_MAX_NODES, CONFIRMED_MAX_SOURCE_BYTES,
+    CONFIRMED_MAX_SVG_BYTES, CONFIRMED_TIMEOUT, DEFAULT_MAX_CANVAS_PIXELS, DEFAULT_MAX_NODES,
     DEFAULT_MAX_SOURCE_BYTES, DEFAULT_MAX_SVG_BYTES, DEFAULT_PADDING, DEFAULT_TIMEOUT,
-    RenderLimits, RenderOptionOverrides, RenderOptions, SvgColorMode,
+    RenderBudget, RenderLimits, RenderOptionOverrides, RenderOptions, SvgColorMode,
 };
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError, PngOptions};
 pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
 pub use render_task::{
-    MAX_CONCURRENT_RENDERS, MAX_QUEUED_RENDERS, RenderGate, RenderPermit, RenderScheduler,
-    RenderSubscription, ScheduledOutcome, Seq, scheduler,
+    MAX_CONCURRENT_RENDERS, MAX_QUEUE_WAIT, MAX_QUEUED_RENDERS, PRIORITY_AGING, RenderGate,
+    RenderPermit, RenderPriority, RenderScheduler, RenderSubscription, ScheduledOutcome, Seq, gate,
+    raster_gate, scheduler,
 };
 pub use stream::{Commit, ViewContent, ViewState};
 pub use svg::SvgStyleOptions;

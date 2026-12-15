@@ -96,5 +96,5 @@ nsh-mermaid-cli --worker
 
 ### `strict` 诊断模式
 
-- 请求传入 `"strict": true` 时，配置错误会显式失败：拼错主题返回 `errorCode: "unknown_theme"`，超时或取消返回 `errorCode: "render_cancelled"`，源码/产物超限或解析失败会返回稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。
+- 请求传入 `"strict": true` 时，配置错误会显式失败：拼错主题返回 `errorCode: "unknown_theme"`，超时或取消返回 `errorCode: "render_cancelled"`，源码/产物超限或解析失败会返回稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。CLI 是同步渲染，不会排队，所以 `queue_busy`（对应库里的 `QueueFull` / `QueueTimeout`）只会出现在复用结构化错误的宿主里。
 - 默认宽松模式下，无法反序列化（如缺少 `code` 或 JSON 损坏）返回 `ok: false` 与 `errorCode: "invalid_json"`；Worker 单行协议上限为 8 MiB，超长行返回 `request_too_large` 并继续处理下一行。
