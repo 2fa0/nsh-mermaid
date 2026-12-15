@@ -4,6 +4,8 @@
 
 文中新增的 props、参数、命令、错误码都是提案，落地时以代码为准；标"待实测"的数字只是起点，不是结论。
 
+七项已按顺序全部落地，状态与代码位置见文末「落地状态」。
+
 ## 先看问题
 
 这些是接入时直接撞上的问题，优先级也按这个排。
@@ -162,11 +164,12 @@ cargo test --no-default-features --features fast,png
 cargo test --no-default-features --features fast,cli,png
 ```
 
-现状备注（0.3.0 实测）：
+现状备注：
 
-- 第一条已通过。
-- 仓库目前只有 tag 触发的 Release 工作流，没有测试 CI，这些命令全靠人工。
-- `cargo fmt --check` 和 clippy 现在都不是绿的：格式化差异在 `src/error.rs`，clippy 三条在 `src/ascii/mod.rs:163`、`src/svg/base64.rs:25`、`src/bin/nsh-mermaid-cli.rs:186`。要么先单独清一次再写进门禁，要么这次先不把它们当硬条件。
+- 五条测试命令在本机全部通过（macOS，rustc 1.100.1）。
+- `cargo fmt --check` 已清干净，可以写进门禁。
+- clippy 还剩三条历史告警：`src/ascii/mod.rs` 的 `field_reassign_with_default`、`src/svg/base64.rs` 的 `chunks_exact` 常量块、`src/bin/nsh-mermaid-cli.rs` 里可以合并的 `if`。本次改动没有新增告警，但这三条还在，别把 clippy 当硬条件。
+- 仓库目前只有 tag 触发的 Release 工作流，测试仍靠人工跑。
 
 组件改动额外执行 `(cd examples/demo && nsh run --target macos)`，按 01 的脚本和 03 的两种模式截图。每个 PR 在描述里写清：跑过的命令、没验证的平台、旧接口回归结果、新增用法。
 
@@ -176,6 +179,18 @@ cargo test --no-default-features --features fast,cli,png
 2. **超时与中断。** merman 0.12.4 已经提供 `OperationControl::with_deadline(Duration)`、`cancel()` 和 `child()`，但 [引擎](../src/engine.rs) 每次渲染都新建一个空控制对象，这些能力一样没用。先给可疑输入配上 deadline 兜底，再试后台线程 + `cancel()`。中断粒度（布局阶段是否检查 checkpoint）要实测，验证前不要对外承诺硬超时。
 3. **字体。** PNG 用 resvg 就得配 fontdb，中文标签依赖系统字体集合。先定加载范围，再谈像素一致性。
 4. **`debounceMs` 取值。** 150 / 600 ms 只是起点，需要在真机上量一次输入的间隔分布。
+
+## 落地状态
+
+| 编号 | 状态 | 代码位置 | 备注 |
+| --- | --- | --- | --- |
+| 01 | 完成 | [src/stream.rs](../src/stream.rs)、[component.rs](../src/component.rs) 的 `streaming` / `streamId` | 状态机是纯函数，§01 验收脚本逐条成为单元测试 |
+| 02 | 完成 | [src/debounce.rs](../src/debounce.rs)、`debounceMs` | 纯逻辑覆盖突发、持续输入上界、结束清理；界面上的实际调用次数没有自动统计，靠示例里的"自动输入"人工看 |
+| 03 | 完成 | [src/layout.rs](../src/layout.rs)、`fit` / `maxWidth` / `maxHeight` | 窄窗口验收尺寸（600×300、400×200）成为单元测试；示例里有 Fit 320 开关 |
+| 04 | 完成 | [src/png.rs](../src/png.rs)、`png` feature | 16 MP 上限、倍率与透明背景都有测试；中文标签在 macOS 上人工看过，Linux / Windows 未验证 |
+| 05 | 完成 | [CLI](../src/bin/nsh-mermaid-cli.rs) `render` | 未知参数现在直接报错；PNG 需要 `cli,png`，Release 工作流已改为带 `png` 构建 |
+| 06 | 完成 | [src/diagnostic.rs](../src/diagnostic.rs)、CLI `strict` | 主题拼错返回 `unknown_theme`；行列只在源码没被引号规范化 / 实体解码改写时给出，改写过就省略 |
+| 07 | 完成 | [tests/compatibility_test.rs](../tests/compatibility_test.rs)、[compatibility.md](compatibility.md) | 表格由 `cargo test --test compatibility_test -- --ignored --nocapture` 生成，样例即断言 |
 
 ## 明确不做
 
