@@ -6,7 +6,8 @@ use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use nsh_mermaid::{
-    MermaidTheme, RenderError, RenderOptionOverrides, RenderOptions, diagnose, render_mermaid,
+    MermaidTheme, RenderError, RenderOptionOverrides, RenderOptions, SvgColorMode, diagnose,
+    from_shiki_theme_json, render_mermaid,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -57,6 +58,15 @@ pub struct RenderRequestJson {
     pub surface: Option<String>,
     #[serde(default)]
     pub border: Option<String>,
+    /// Hover tooltips on native XY charts.
+    #[serde(default)]
+    pub interactive: Option<bool>,
+    /// Emit CSS variables instead of resolved hex (browser-only; PNG rejects it).
+    #[serde(default)]
+    pub css_vars: Option<bool>,
+    /// A VS Code / Shiki theme: either the theme object or its JSON text.
+    #[serde(default)]
+    pub shiki_theme: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
@@ -134,6 +144,7 @@ fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>
     match err {
         RenderError::EmptySource => (named("empty_source"), None, None),
         RenderError::NoDiagramDetected => (named("no_diagram"), None, None),
+        RenderError::TooLarge(_) => (named("too_large"), None, None),
         RenderError::Engine(_) => match diagnose(code) {
             Some(diagnostic) => (
                 diagnostic.code.or_else(|| named("render_error")),
@@ -167,25 +178,53 @@ pub fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
         Some(raw) => MermaidTheme::from_str_lossy(raw),
         None => MermaidTheme::Default,
     };
-    let options = RenderOptions::with_theme(theme)
+    let mut options = RenderOptions::with_theme(theme)
         .transparent(req.transparent.unwrap_or(false))
-        .with_overrides(RenderOptionOverrides {
-            bg: req.bg,
-            fg: req.fg,
-            line: req.line,
-            accent: req.accent,
-            muted: req.muted,
-            surface: req.surface,
-            border: req.border,
-            font: req.font,
-            padding: req.padding,
-            node_spacing: req.node_spacing,
-            layer_spacing: req.layer_spacing,
-            custom_css: req.custom_css,
-            stroke_width: req.stroke_width,
-            border_radius: req.border_radius,
-            font_size: req.font_size,
+        .interactive(req.interactive.unwrap_or(false))
+        .color_mode(if req.css_vars.unwrap_or(false) {
+            SvgColorMode::CssVars
+        } else {
+            SvgColorMode::Resolved
         });
+
+    if let Some(theme_json) = req.shiki_theme {
+        // A theme object arrives as JSON; a string is the theme's own JSON text.
+        // Apply it before explicit slot overrides so callers can tint individual colors on top.
+        let json = match &theme_json {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        match from_shiki_theme_json(&json) {
+            Ok(colors) => options = options.colors(colors),
+            Err(err) => {
+                return RenderResponseJson::failure(
+                    id,
+                    format!("Invalid Shiki theme: {err}"),
+                    strict.then(|| "invalid_shiki_theme".to_string()),
+                    None,
+                    None,
+                );
+            }
+        }
+    }
+
+    let options = options.with_overrides(RenderOptionOverrides {
+        bg: req.bg,
+        fg: req.fg,
+        line: req.line,
+        accent: req.accent,
+        muted: req.muted,
+        surface: req.surface,
+        border: req.border,
+        font: req.font,
+        padding: req.padding,
+        node_spacing: req.node_spacing,
+        layer_spacing: req.layer_spacing,
+        custom_css: req.custom_css,
+        stroke_width: req.stroke_width,
+        border_radius: req.border_radius,
+        font_size: req.font_size,
+    });
 
     let rendered = catch_unwind(AssertUnwindSafe(|| render_mermaid(&req.code, &options)));
     match rendered {

@@ -23,8 +23,13 @@ render:
       --scale <n>          PNG scale factor, finite and positive (default: 1)
       --theme <name>       auto, default, dark, forest, neutral, base, or a curated preset
                            such as tokyo-night, github-light, catppuccin-mocha
+      --bg <hex>           canvas background color (implies Mono Mode unless --theme is given)
+      --fg <hex>           primary text color (same rule as --bg)
+      --shiki-theme <path> read a VS Code / Shiki theme JSON file for the palette
+      --interactive        SVG only: hover tooltips on native XY charts
+      --css-vars           SVG only: emit CSS variables for browser-side theme switching
       --transparent        omit the opaque canvas backdrop (SVG and PNG)
-      --color <mode>       terminal color: plain | ansi16 | ansi256 | truecolor
+      --color <mode>       terminal color: plain | auto | ansi16 | ansi256 | truecolor | html
       --font-file <path>   PNG only: load an extra font file, repeatable
   -h, --help               show this help
 
@@ -109,18 +114,24 @@ impl Format {
 pub enum ColorChoice {
     #[default]
     Plain,
+    /// Pick the depth from the terminal (`NO_COLOR`, `COLORTERM`, `TERM`), plain when piped.
+    Auto,
     Ansi16,
     Ansi256,
     TrueColor,
+    /// HTML `<span>` markup instead of escape codes.
+    Html,
 }
 
 impl ColorChoice {
     fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "plain" | "none" => Some(Self::Plain),
+            "auto" => Some(Self::Auto),
             "ansi16" | "16" => Some(Self::Ansi16),
             "ansi256" | "256" => Some(Self::Ansi256),
             "truecolor" | "true-color" | "24bit" => Some(Self::TrueColor),
+            "html" => Some(Self::Html),
             _ => None,
         }
     }
@@ -137,6 +148,16 @@ pub struct RenderArgs {
     pub theme: MermaidTheme,
     pub transparent: bool,
     pub color: ColorChoice,
+    /// Mono Mode background (`--bg`).
+    pub bg: Option<String>,
+    /// Mono Mode foreground (`--fg`).
+    pub fg: Option<String>,
+    /// VS Code / Shiki theme JSON file (`--shiki-theme`).
+    pub shiki_theme: Option<PathBuf>,
+    /// `--interactive`: hover tooltips on native XY charts.
+    pub interactive: bool,
+    /// `--css-vars`: emit CSS variables instead of resolved hex.
+    pub css_vars: bool,
     pub font_files: Vec<PathBuf>,
 }
 
@@ -203,6 +224,11 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
     let mut theme: Option<MermaidTheme> = None;
     let mut transparent = false;
     let mut color: Option<ColorChoice> = None;
+    let mut bg: Option<String> = None;
+    let mut fg: Option<String> = None;
+    let mut shiki_theme: Option<PathBuf> = None;
+    let mut interactive = false;
+    let mut css_vars = false;
     let mut font_files = Vec::new();
     let mut index = 0;
 
@@ -262,11 +288,27 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
                 theme = Some(parsed);
             }
             "--transparent" => transparent = true,
+            "--bg" => {
+                index += 1;
+                bg = Some(parse_hex_argument(value(index, arg)?, "--bg")?);
+            }
+            "--fg" => {
+                index += 1;
+                fg = Some(parse_hex_argument(value(index, arg)?, "--fg")?);
+            }
+            "--shiki-theme" => {
+                index += 1;
+                shiki_theme = Some(PathBuf::from(value(index, arg)?));
+            }
+            "--interactive" => interactive = true,
+            "--css-vars" => css_vars = true,
             "--color" => {
                 index += 1;
                 let raw = value(index, arg)?;
                 let parsed = ColorChoice::from_name(raw).ok_or_else(|| {
-                    format!("unknown color mode `{raw}`: use plain, ansi16, ansi256 or truecolor\n{USAGE}")
+                    format!(
+                        "unknown color mode `{raw}`: use plain, auto, ansi16, ansi256, truecolor or html\n{USAGE}"
+                    )
                 })?;
                 color = Some(parsed);
             }
@@ -347,6 +389,37 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
     if format != Format::Png && !font_files.is_empty() {
         return Err("`--font-file` only applies to PNG output".to_string());
     }
+    if interactive && format != Format::Svg {
+        return Err(format!(
+            "`--interactive` only applies to SVG output, not {}",
+            format_name(format)
+        ));
+    }
+    // `resvg` resolves neither `var()` nor `color-mix()`, so a PNG from this mode would have
+    // missing fills rather than an error.
+    if css_vars && format != Format::Svg {
+        return Err(format!(
+            "`--css-vars` only applies to SVG output: resvg cannot rasterize {} from CSS variables",
+            format_name(format)
+        ));
+    }
+    // CSS variables replace a resolved palette; the built-in Mermaid theme has none, and an
+    // empty substitution would look like the flag did nothing.
+    let uses_palette = theme.is_some_and(|theme| theme.resolve(false).colors().is_some())
+        || bg.is_some()
+        || fg.is_some()
+        || shiki_theme.is_some();
+    if css_vars && !uses_palette {
+        return Err(format!(
+            "`--css-vars` needs a palette: pass `--theme <preset>`, `--bg`/`--fg` or `--shiki-theme`\n{USAGE}"
+        ));
+    }
+    // Two palettes would silently overwrite each other; the caller has to pick one.
+    if shiki_theme.is_some() && theme.is_some() {
+        return Err(format!(
+            "`--shiki-theme` and `--theme` are different palettes; pass one\n{USAGE}"
+        ));
+    }
     if format == Format::Png && !cfg!(feature = "png") {
         return Err("this build has no PNG support: rebuild with `--features cli,png`".to_string());
     }
@@ -359,8 +432,20 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
         theme: theme.unwrap_or(MermaidTheme::Default),
         transparent,
         color: color.unwrap_or_default(),
+        bg,
+        fg,
+        shiki_theme,
+        interactive,
+        css_vars,
         font_files,
     })
+}
+
+/// Accepts `#rrggbb`, `#rgb` or the bare digits: the same colors the theme API takes.
+fn parse_hex_argument(raw: &str, flag: &str) -> Result<String, String> {
+    let normalized = nsh_mermaid::theme::color::normalize_hex(raw)
+        .ok_or_else(|| format!("`{flag}` needs a hex color such as #1a1b26, not `{raw}`"))?;
+    Ok(normalized)
 }
 
 pub fn format_name(format: Format) -> &'static str {

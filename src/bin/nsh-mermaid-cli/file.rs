@@ -4,7 +4,8 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 
 use nsh_mermaid::{
-    AsciiRenderOptions, ColorMode, RenderOptions, render_mermaid, render_mermaid_ascii,
+    AsciiRenderOptions, ColorMode, DiagramColors, MermaidTheme, RenderError, RenderOptions,
+    SvgColorMode, from_shiki_theme_json, render_mermaid, render_mermaid_ascii,
 };
 
 use crate::args::{ColorChoice, Format, Input, Output, RenderArgs};
@@ -50,12 +51,74 @@ fn read_source(args: &RenderArgs) -> Result<String, String> {
     }
 }
 
-fn options(args: &RenderArgs) -> RenderOptions {
-    RenderOptions::with_theme(args.theme).transparent(args.transparent)
+fn options(args: &RenderArgs) -> Result<RenderOptions, String> {
+    let colors = diagram_colors(args)?;
+    let options = match (&args.shiki_theme, &colors) {
+        // A theme file is the whole palette: it replaces the preset (with any --bg/--fg applied).
+        (Some(_), Some(colors)) => RenderOptions::with_theme(args.theme).colors(colors.clone()),
+        // `--bg` / `--fg` alone means Mono Mode; on top of a preset they only override slots.
+        (None, Some(colors)) if args.bg.is_some() || args.fg.is_some() => {
+            if args.theme == MermaidTheme::Default {
+                RenderOptions::mono(colors.bg.clone(), colors.fg.clone())
+            } else {
+                RenderOptions::with_theme(args.theme).with_color_overrides(
+                    args.bg.clone(),
+                    args.fg.clone(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+        }
+        _ => RenderOptions::with_theme(args.theme),
+    };
+    Ok(options
+        .transparent(args.transparent)
+        .interactive(args.interactive)
+        .color_mode(if args.css_vars {
+            SvgColorMode::CssVars
+        } else {
+            SvgColorMode::Resolved
+        }))
+}
+
+/// The palette the command line asked for: a Shiki theme file, or `--bg` / `--fg` overrides.
+fn diagram_colors(args: &RenderArgs) -> Result<Option<DiagramColors>, String> {
+    if let Some(path) = &args.shiki_theme {
+        let json = std::fs::read_to_string(path)
+            .map_err(|err| format!("cannot read `{}`: {err}", path.display()))?;
+        let mut colors = from_shiki_theme_json(&json).map_err(|err| err.to_string())?;
+        if let Some(bg) = &args.bg {
+            colors.bg = bg.clone();
+        }
+        if let Some(fg) = &args.fg {
+            colors.fg = fg.clone();
+        }
+        return Ok(Some(colors));
+    }
+    if args.bg.is_none() && args.fg.is_none() {
+        return Ok(None);
+    }
+    // Preserve enriched slots (accent/line/border) when tinting a curated preset; only fall back
+    // to pure Mono Mode when no preset palette exists.
+    let mut base = args
+        .theme
+        .resolve(false)
+        .colors()
+        .unwrap_or_else(|| DiagramColors::mono("#FFFFFF", "#27272A"));
+    if let Some(bg) = &args.bg {
+        base.bg = bg.clone();
+    }
+    if let Some(fg) = &args.fg {
+        base.fg = fg.clone();
+    }
+    Ok(Some(base))
 }
 
 fn render_svg(args: &RenderArgs, source: &str) -> Result<String, String> {
-    render_mermaid(source, &options(args))
+    render_mermaid(source, &options(args)?)
         .map(|diagram| diagram.svg)
         .map_err(|err| err.to_string())
 }
@@ -64,7 +127,7 @@ fn render_svg(args: &RenderArgs, source: &str) -> Result<String, String> {
 fn render_png(args: &RenderArgs, source: &str) -> Result<Vec<u8>, String> {
     use nsh_mermaid::PngOptions;
 
-    let diagram = render_mermaid(source, &options(args)).map_err(|err| err.to_string())?;
+    let diagram = render_mermaid(source, &options(args)?).map_err(|err| err.to_string())?;
     let png = PngOptions {
         font_files: args.font_files.clone(),
     };
@@ -94,19 +157,28 @@ fn render_png(_args: &RenderArgs, _source: &str) -> Result<Vec<u8>, String> {
 fn terminal_text(args: &RenderArgs, source: &str) -> Result<String, String> {
     let color_mode = match args.color {
         ColorChoice::Plain => ColorMode::None,
+        ColorChoice::Auto => ColorMode::Auto,
         ColorChoice::Ansi16 => ColorMode::Ansi16,
         ColorChoice::Ansi256 => ColorMode::Ansi256,
         ColorChoice::TrueColor => ColorMode::TrueColor,
+        ColorChoice::Html => ColorMode::Html,
     };
-    let options = AsciiRenderOptions::default()
+    let mut options = AsciiRenderOptions::default()
         .use_ascii(args.format == Format::Ascii)
         .color_mode(color_mode)
         .with_mermaid_theme(args.theme);
+    // The same palette the SVG would use, so a terminal chart and its export agree.
+    if let Some(colors) = diagram_colors(args)? {
+        options = options.with_colors(&colors);
+    }
 
-    let mut text = render_mermaid_ascii(source, &options).map_err(|err| {
-        format!(
+    let mut text = render_mermaid_ascii(source, &options).map_err(|err| match err {
+        // A refused canvas is not an unsupported diagram; the hint would send the reader the
+        // wrong way.
+        RenderError::TooLarge(_) => err.to_string(),
+        _ => format!(
             "{err}\nthe terminal renderer cannot draw this diagram type; use `--format svg` or `--format png` instead"
-        )
+        ),
     })?;
     if !text.ends_with('\n') {
         text.push('\n');

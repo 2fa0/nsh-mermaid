@@ -856,3 +856,176 @@ fn png_output_explains_the_missing_feature() {
     );
     assert!(!output_path.exists());
 }
+
+#[test]
+fn render_accepts_bg_fg_shiki_and_new_color_modes() {
+    let dir = TempDir::new("palette");
+    let input = dir.write("diagram.mmd", "flowchart LR\n  A --> B\n");
+    let input = input.to_str().unwrap();
+
+    // `--bg` / `--fg` alone switch to Mono Mode and show up in the SVG.
+    let mono = run(&[
+        "render", input, "--format", "svg", "--bg", "#0a1628", "--fg", "#60a5fa",
+    ]);
+    assert!(mono.status.success(), "{}", stderr(&mono));
+    let svg = String::from_utf8_lossy(&mono.stdout);
+    assert!(
+        svg.contains("--bg:#0a1628") || svg.contains("#0a1628"),
+        "{svg}"
+    );
+
+    // A bare color without `#` is normalized rather than rejected.
+    let bare = run(&["render", input, "--format", "svg", "--bg", "0a1628"]);
+    assert!(bare.status.success(), "{}", stderr(&bare));
+
+    // A real VS Code theme file drives the palette.
+    let theme = dir.write(
+        "theme.json",
+        r##"{ "type": "dark",
+             "colors": {
+               "editor.background": "#102030",
+               "editor.foreground": "#e0e0e0",
+               "focusBorder": "#ff00aa"
+             },
+             "tokenColors": [] }"##,
+    );
+    let shiki = run(&[
+        "render",
+        input,
+        "--format",
+        "svg",
+        "--shiki-theme",
+        theme.to_str().unwrap(),
+    ]);
+    assert!(shiki.status.success(), "{}", stderr(&shiki));
+    let svg = String::from_utf8_lossy(&shiki.stdout);
+    assert!(
+        svg.contains("#102030") || svg.contains("--bg:#102030"),
+        "{svg}"
+    );
+
+    // Two palettes are a usage error, not a silent precedence rule.
+    let conflict = run(&[
+        "render",
+        input,
+        "--format",
+        "svg",
+        "--theme",
+        "tokyo-night",
+        "--shiki-theme",
+        theme.to_str().unwrap(),
+    ]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(
+        stderr(&conflict).contains("pass one"),
+        "{}",
+        stderr(&conflict)
+    );
+
+    // `--color auto` writes plain text when stdout is a pipe.
+    let auto = run(&["render", input, "--format", "unicode", "--color", "auto"]);
+    assert!(auto.status.success(), "{}", stderr(&auto));
+    let text = String::from_utf8_lossy(&auto.stdout);
+    assert!(!text.contains('\x1b'), "piped output stays plain: {text}");
+    assert!(text.contains('A'));
+
+    // `--color html` wraps labels in spans.
+    let html = run(&["render", input, "--format", "unicode", "--color", "html"]);
+    assert!(html.status.success(), "{}", stderr(&html));
+    assert!(
+        String::from_utf8_lossy(&html.stdout).contains("<span style=\"color:"),
+        "{}",
+        String::from_utf8_lossy(&html.stdout)
+    );
+}
+
+#[test]
+fn interactive_and_css_vars_only_apply_to_svg() {
+    let dir = TempDir::new("svgonly");
+    let input = dir.write(
+        "diagram.mmd",
+        "xychart-beta\n  x-axis [a, b]\n  bar [1, 2]\n",
+    );
+    let input = input.to_str().unwrap();
+
+    let interactive = run(&["render", input, "--format", "svg", "--interactive"]);
+    assert!(interactive.status.success(), "{}", stderr(&interactive));
+    let svg = String::from_utf8_lossy(&interactive.stdout);
+    assert!(svg.contains("xychart-bar-group"), "{svg}");
+
+    for format in ["png", "unicode", "ascii"] {
+        let output = run(&["render", input, "--format", format, "--interactive"]);
+        assert_eq!(output.status.code(), Some(2), "{format}");
+        assert!(
+            stderr(&output).contains("`--interactive` only applies to SVG"),
+            "{format}: {}",
+            stderr(&output)
+        );
+    }
+
+    let css_vars = run(&[
+        "render",
+        input,
+        "--format",
+        "svg",
+        "--theme",
+        "tokyo-night",
+        "--css-vars",
+    ]);
+    assert!(css_vars.status.success(), "{}", stderr(&css_vars));
+    let svg = String::from_utf8_lossy(&css_vars.stdout);
+    assert!(svg.contains("var(--"), "{svg}");
+    assert!(svg.contains("--bg:#1a1b26"), "{svg}");
+
+    // resvg cannot resolve the variables, so this must be rejected instead of drawn wrong.
+    let png = run(&[
+        "render",
+        input,
+        "--format",
+        "png",
+        "--theme",
+        "tokyo-night",
+        "--css-vars",
+    ]);
+    assert_eq!(png.status.code(), Some(2));
+    assert!(
+        stderr(&png).contains("`--css-vars` only applies to SVG"),
+        "{}",
+        stderr(&png)
+    );
+
+    // Without a palette there is nothing to turn into variables.
+    let no_palette = run(&["render", input, "--format", "svg", "--css-vars"]);
+    assert_eq!(no_palette.status.code(), Some(2));
+    assert!(
+        stderr(&no_palette).contains("needs a palette"),
+        "{}",
+        stderr(&no_palette)
+    );
+}
+
+#[test]
+fn the_json_protocol_accepts_a_shiki_theme_and_the_new_flags() {
+    let reply = run_with_input(
+        &[],
+        r##"{"code":"flowchart LR\n  A --> B","theme":"tokyo-night","cssVars":true,"interactive":true}"##,
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&reply.stdout).expect("json reply");
+    assert_eq!(reply["ok"], true, "{reply}");
+
+    // The theme object (not just its text) is accepted.
+    let reply = run_with_input(
+        &[],
+        r##"{"code":"flowchart LR\n  A --> B","shikiTheme":{"type":"dark","colors":{"editor.background":"#101010","editor.foreground":"#eeeeee"}}}"##,
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&reply.stdout).expect("json reply");
+    assert_eq!(reply["ok"], true, "{reply}");
+
+    let reply = run_with_input(
+        &[],
+        r#"{"code":"flowchart LR\n  A --> B","strict":true,"shikiTheme":"{ not json }"}"#,
+    );
+    let reply: serde_json::Value = serde_json::from_slice(&reply.stdout).expect("json reply");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["errorCode"], "invalid_shiki_theme", "{reply}");
+}
