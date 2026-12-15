@@ -6,9 +6,17 @@ use std::collections::HashMap;
 use nsh_mermaid::theme::color::{normalize_hex, parse_hex_rgb};
 use nsh_mermaid::theme::directive::inject_theme_directive;
 use nsh_mermaid::{
-    DiagramColors, MermaidTheme, RenderOptions, ShikiTheme, ShikiTokenColor, from_shiki_theme,
-    is_dark_hex, mix_hex,
+    DiagramColors, MermaidTheme, RenderOptions, ShikiTheme, ShikiTokenColor, SvgColorMode,
+    from_shiki_theme, is_dark_hex, mix_hex, render_mermaid_uncached,
 };
+
+fn reskinned(source: &str) -> String {
+    let options =
+        RenderOptions::with_theme(MermaidTheme::ZincDark).color_mode(SvgColorMode::CssVars);
+    render_mermaid_uncached(source, &options)
+        .expect("diagram renders")
+        .svg
+}
 
 /// Expected upstream values: (name, bg, fg, line, accent, muted).
 type ThemeExpectation = (
@@ -554,4 +562,93 @@ fn auto_overrides_inherit_the_palette_after_resolving_appearance() {
         .resolved_palette();
     assert_eq!(custom, mono);
     assert_ne!(custom.unwrap().line, light.resolve().line);
+}
+
+/// A reskin rewrites the renderer's own colors; it must not touch a declaration the Mermaid
+/// source pins. Excluding the color globally (the previous attempt) also froze unrelated text
+/// that happened to share the hex.
+#[test]
+fn source_pinned_colors_survive_css_variable_output() {
+    // `style`: the node keeps its fixed fill — here the fill equals the theme foreground, so a
+    // global exclusion would also stop the default text from following `--fg`.
+    let styled = reskinned("flowchart LR\n  A --> B\n  style A fill:#fafafa");
+    let node_style = styled
+        .split_once(r#"<rect class="basic label-container" style=""#)
+        .map(|(_, rest)| rest.split('"').next().unwrap_or_default())
+        .expect("a styled node rect");
+    assert!(
+        node_style.contains("fill:#fafafa"),
+        "the pinned node fill stays literal: {node_style}"
+    );
+    assert!(
+        !node_style.contains("var(--"),
+        "the pinned node must not follow the theme: {node_style}"
+    );
+    // Everything else still reskins: the default label color is a variable.
+    assert!(
+        styled.contains(".label text,#merman span{fill:var(--_text)"),
+        "unrelated nodes keep the reskin"
+    );
+    // The same declaration on one line with an edge (`;` separator) is pinned too.
+    let inline = reskinned("flowchart LR\n  A --> B; style A fill:#18181b");
+    let inline_style = inline
+        .split_once(r#"<rect class="basic label-container" style=""#)
+        .map(|(_, rest)| rest.split('"').next().unwrap_or_default())
+        .expect("a styled node rect");
+    assert!(
+        inline_style.contains("fill:#18181b"),
+        "a `;`-separated style statement keeps its color: {inline_style}"
+    );
+
+    // `linkStyle`: the edge (and the marker Mermaid created for it) keeps its stroke.
+    let linked = reskinned("flowchart LR\n  A --> B\n  linkStyle 0 stroke:#18181b");
+    assert!(
+        linked.contains(r##"stroke="#18181b""##),
+        "the pinned edge marker stays literal"
+    );
+    assert!(
+        linked.contains("stroke:#18181b"),
+        "the pinned edge path stays literal"
+    );
+
+    // `classDef`: Mermaid emits this one as rgb(), which the hex pass cannot touch either way.
+    let classed =
+        reskinned("flowchart LR\n  A --> B\n  classDef pinned fill:#18181b\n  class A pinned");
+    assert!(
+        classed.contains("rgb(24, 24, 27)"),
+        "the pinned class fill stays as written"
+    );
+
+    // The canvas itself still follows `--bg`, so a theme switch keeps working.
+    for svg in [&styled, &inline, &linked, &classed] {
+        let backdrop = svg
+            .split_once("data-nsh-backdrop")
+            .and_then(|(_, rest)| rest.split_once('>'))
+            .map(|(tag, _)| tag)
+            .expect("a backdrop");
+        assert!(
+            backdrop.contains(r#"fill="var(--bg)""#),
+            "the backdrop stays a variable: {backdrop}"
+        );
+    }
+}
+
+#[test]
+fn shared_link_styles_keep_edge_and_marker_colors() {
+    for targets in ["0,1", "default"] {
+        let svg = reskinned(&format!(
+            "flowchart LR\n A --> B --> C\n linkStyle {targets} stroke:#18181b"
+        ));
+        let paths: Vec<_> = svg
+            .split("<path ")
+            .skip(1)
+            .map(|s| s.split('>').next().unwrap())
+            .filter(|s| s.contains("flowchart-link"))
+            .collect();
+        assert_eq!(paths.len(), 2);
+        for path in paths {
+            assert!(path.contains("stroke:#18181b"), "{path}");
+        }
+        assert!(svg.contains(r##"stroke="#18181b""##));
+    }
 }

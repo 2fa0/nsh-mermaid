@@ -2,6 +2,7 @@
 //! ported from `beautiful-mermaid/src/ascii/ansi.ts`.
 
 use std::fmt::Write as _;
+use std::io::IsTerminal;
 
 use crate::theme::color::{mix_hex, normalize_hex, parse_hex_rgb};
 use crate::theme::{DiagramColors, mix};
@@ -26,6 +27,9 @@ pub enum ColorMode {
     /// Plain text without escape sequences.
     #[default]
     None,
+    /// Pick a mode from the environment: [`ColorMode::None`] when stdout is not a terminal or
+    /// `NO_COLOR` is set, otherwise the deepest mode `COLORTERM` / `TERM` advertises.
+    Auto,
     /// Standard 16-color ANSI escape codes.
     Ansi16,
     /// 256-color xterm palette escape codes.
@@ -34,6 +38,51 @@ pub enum ColorMode {
     TrueColor,
     /// HTML `<span style="color:#rrggbb">` tags for rich web / preview surfaces.
     Html,
+}
+
+/// Detects the terminal's color depth from the environment.
+///
+/// `NO_COLOR` wins over everything, a redirected/piped stdout disables color, and then
+/// `COLORTERM` and `TERM` decide the depth. `ColorMode::Auto` resolves through this; callers
+/// that know their output surface (an HTML preview, say) pick a mode directly instead.
+pub fn detect_color_mode() -> ColorMode {
+    let no_color = std::env::var("NO_COLOR").ok();
+    let color_term = std::env::var("COLORTERM").ok();
+    let term = std::env::var("TERM").ok();
+    detect_color_mode_with(
+        std::io::stdout().is_terminal(),
+        no_color.as_deref(),
+        color_term.as_deref(),
+        term.as_deref(),
+    )
+}
+
+/// [`detect_color_mode`] with the environment passed in, so the rules can be tested.
+pub fn detect_color_mode_with(
+    is_tty: bool,
+    no_color: Option<&str>,
+    colorterm: Option<&str>,
+    term: Option<&str>,
+) -> ColorMode {
+    if no_color.is_some_and(|value| !value.trim().is_empty()) {
+        return ColorMode::None;
+    }
+    if !is_tty {
+        return ColorMode::None;
+    }
+    let colorterm = colorterm.unwrap_or_default().trim().to_ascii_lowercase();
+    let term = term.unwrap_or_default().trim().to_ascii_lowercase();
+
+    if colorterm == "truecolor" || colorterm == "24bit" {
+        return ColorMode::TrueColor;
+    }
+    if term.contains("256color") || term.contains("256") {
+        return ColorMode::Ansi256;
+    }
+    if !term.is_empty() && term != "dumb" {
+        return ColorMode::Ansi16;
+    }
+    ColorMode::None
 }
 
 /// Role-based color palette for ASCII/Unicode terminal diagrams.
@@ -46,6 +95,8 @@ pub struct AsciiTheme {
     pub corner: String,
     pub junction: String,
     pub bg: Option<String>,
+    /// Theme accent, kept so multi-series terminal charts can derive their own shade scale.
+    pub accent: Option<String>,
 }
 
 impl Default for AsciiTheme {
@@ -58,6 +109,7 @@ impl Default for AsciiTheme {
             corner: "#71717a".to_string(),
             junction: "#a1a1aa".to_string(),
             bg: None,
+            accent: None,
         }
     }
 }
@@ -86,6 +138,7 @@ pub fn diagram_colors_to_ascii_theme(colors: &DiagramColors) -> AsciiTheme {
         corner: line,
         junction: border,
         bg: Some(colors.bg.clone()),
+        accent: colors.accent.clone(),
     }
 }
 
@@ -156,7 +209,7 @@ fn write_ansi_prefix(out: &mut String, hex: &str, mode: ColorMode) {
             };
             let _ = write!(out, "{ESC}{}m", code + bright);
         }
-        ColorMode::None | ColorMode::Html => {}
+        ColorMode::None | ColorMode::Auto | ColorMode::Html => {}
     }
 }
 
@@ -178,60 +231,84 @@ pub fn colorize_line(
     theme: &AsciiTheme,
     mode: ColorMode,
 ) -> String {
-    if mode == ColorMode::None {
+    colorize_line_with_hex(chars, roles, &[], theme, mode)
+}
+
+/// [`colorize_line`] with an optional per-cell hex override.
+///
+/// A cell with its own color (a chart series) is grouped by that color instead of its role, so
+/// multi-series output stays compact and the axis keeps the theme palette. `hexes` may be
+/// shorter than `chars`; missing entries fall back to the role color.
+pub fn colorize_line_with_hex(
+    chars: &[char],
+    roles: &[Option<CharRole>],
+    hexes: &[Option<&str>],
+    theme: &AsciiTheme,
+    mode: ColorMode,
+) -> String {
+    if matches!(mode, ColorMode::None | ColorMode::Auto) {
         return chars.iter().copied().filter(|&c| c != '\0').collect();
     }
 
     let mut out = String::with_capacity(chars.len() * 2);
-    let mut current_role: Option<CharRole> = None;
+    let mut current: Option<(Option<CharRole>, Option<&str>)> = None;
     let mut buf = String::new();
 
-    let flush = |out: &mut String, buf: &mut String, role: &mut Option<CharRole>| {
-        if buf.is_empty() {
-            return;
-        }
-        match (mode, *role) {
-            (ColorMode::Html, Some(r)) => {
-                // Theme colors may come from untrusted input: only emit validated hex.
-                let hex =
-                    normalize_hex(role_color(r, theme)).unwrap_or_else(|| "#27272a".to_string());
-                out.push_str("<span style=\"color:");
-                out.push_str(&hex);
-                out.push_str("\">");
-                push_escaped_html(out, buf);
-                out.push_str("</span>");
+    let flush =
+        |out: &mut String, buf: &mut String, key: &mut Option<(Option<CharRole>, Option<&str>)>| {
+            if buf.is_empty() {
+                return;
             }
-            (ColorMode::Html, None) => push_escaped_html(out, buf),
-            (_, Some(r)) => {
-                write_ansi_prefix(out, role_color(r, theme), mode);
-                out.push_str(buf);
-                out.push_str(RESET);
+            let (role, hex_override) = key.unwrap_or((None, None));
+            // Theme colors may come from untrusted input: only emit validated hex.
+            let hex = hex_override
+                .and_then(normalize_hex)
+                .or_else(|| role.and_then(|role| normalize_hex(role_color(role, theme))));
+            match (mode, role) {
+                (ColorMode::Html, _) => match hex {
+                    Some(hex) => {
+                        out.push_str("<span style=\"color:");
+                        out.push_str(&hex);
+                        out.push_str("\">");
+                        push_escaped_html(out, buf);
+                        out.push_str("</span>");
+                    }
+                    None => push_escaped_html(out, buf),
+                },
+                (_, _) => match hex {
+                    Some(hex) => {
+                        write_ansi_prefix(out, &hex, mode);
+                        out.push_str(buf);
+                        out.push_str(RESET);
+                    }
+                    None => out.push_str(buf),
+                },
             }
-            (_, None) => out.push_str(buf),
-        }
-        buf.clear();
-        *role = None;
-    };
+            buf.clear();
+            *key = None;
+        };
 
     for (i, &ch) in chars.iter().enumerate() {
         if ch == '\0' {
             continue;
         }
         let role = roles.get(i).copied().flatten();
+        let hex = hexes.get(i).copied().flatten();
         if ch == ' ' {
-            flush(&mut out, &mut buf, &mut current_role);
+            flush(&mut out, &mut buf, &mut current);
             out.push(' ');
             continue;
         }
-        if role == current_role {
+        let key = (role, hex);
+        if current == Some(key) {
             buf.push(ch);
         } else {
-            flush(&mut out, &mut buf, &mut current_role);
+            flush(&mut out, &mut buf, &mut current);
             buf.push(ch);
-            current_role = role;
+            current = Some(key);
         }
     }
-    flush(&mut out, &mut buf, &mut current_role);
+    flush(&mut out, &mut buf, &mut current);
 
     out
 }
@@ -239,6 +316,39 @@ pub fn colorize_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_color_depth_from_the_environment() {
+        assert_eq!(
+            detect_color_mode_with(true, None, Some("truecolor"), Some("xterm-256color")),
+            ColorMode::TrueColor
+        );
+        assert_eq!(
+            detect_color_mode_with(true, None, Some("24BIT"), Some("xterm")),
+            ColorMode::TrueColor
+        );
+        assert_eq!(
+            detect_color_mode_with(true, None, None, Some("screen-256color")),
+            ColorMode::Ansi256
+        );
+        assert_eq!(
+            detect_color_mode_with(true, None, None, Some("xterm")),
+            ColorMode::Ansi16
+        );
+        assert_eq!(
+            detect_color_mode_with(true, None, None, Some("dumb")),
+            ColorMode::None
+        );
+        // Piped stdout, or an explicit opt-out, is always plain.
+        assert_eq!(
+            detect_color_mode_with(false, None, Some("truecolor"), Some("xterm")),
+            ColorMode::None
+        );
+        assert_eq!(
+            detect_color_mode_with(true, Some("1"), Some("truecolor"), Some("xterm")),
+            ColorMode::None
+        );
+    }
 
     #[test]
     fn maps_rgb_to_ansi256_cube_and_grayscale_ramp() {

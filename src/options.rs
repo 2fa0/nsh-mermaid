@@ -7,6 +7,20 @@ use crate::theme::{DiagramColors, MermaidTheme, ResolvedPalette};
 /// Default diagram canvas padding (in logical points) applied around `beautiful-mermaid` themes.
 pub const DEFAULT_PADDING: f32 = 16.0;
 
+/// How the rendered SVG expresses its colors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SvgColorMode {
+    /// Concrete sRGB hex computed in Rust: 100% compatible with `resvg` and native desktop
+    /// rendering (default).
+    #[default]
+    Resolved,
+    /// CSS custom properties on the root `<svg>`, with `color-mix()` derivations, so a browser
+    /// can switch themes by editing the variables without re-rendering.
+    ///
+    /// `resvg` does not resolve CSS variables or `color-mix()`, so PNG export rejects this mode.
+    CssVars,
+}
+
 /// Options controlling Mermaid diagram rendering.
 ///
 /// Headless rendering has no host appearance signal: if `theme` is [`MermaidTheme::Auto`],
@@ -31,6 +45,13 @@ pub struct RenderOptions {
     pub layer_spacing: Option<f32>,
     /// Custom SVG style overrides (`custom_css`, `stroke_width`, `border_radius`, `font_size`, etc.).
     pub svg_style: SvgStyleOptions,
+    /// Emit colors as CSS variables instead of resolved hex (web-only; see [`SvgColorMode`]).
+    pub color_mode: SvgColorMode,
+    /// Add hover tooltips to native XY charts. Ignored by every other diagram family.
+    pub interactive: bool,
+    /// Render XY charts with the native pipeline. `false` keeps Merman's chart renderer, which
+    /// is what a caller comparing against Mermaid v12 pixel output wants.
+    pub xychart_native: bool,
 }
 
 /// Optional per-request overrides applied onto a [`RenderOptions`] via
@@ -65,6 +86,9 @@ impl Default for RenderOptions {
             node_spacing: None,
             layer_spacing: None,
             svg_style: SvgStyleOptions::default(),
+            color_mode: SvgColorMode::Resolved,
+            interactive: false,
+            xychart_native: true,
         }
     }
 }
@@ -146,6 +170,24 @@ impl RenderOptions {
     /// Replaces the entire [`SvgStyleOptions`] configuration.
     pub fn svg_style(mut self, style: SvgStyleOptions) -> Self {
         self.svg_style = style;
+        self
+    }
+
+    /// Chooses resolved hex or CSS variables for the SVG colors.
+    pub fn color_mode(mut self, mode: SvgColorMode) -> Self {
+        self.color_mode = mode;
+        self
+    }
+
+    /// Enables hover tooltips on native XY charts.
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    /// Turns the native XY chart renderer on or off.
+    pub fn xychart_native(mut self, native: bool) -> Self {
+        self.xychart_native = native;
         self
     }
 
@@ -266,13 +308,14 @@ impl RenderOptions {
         self
     }
 
-    /// Resolves the active [`ResolvedPalette`] if using a `beautiful-mermaid` preset or custom colors.
-    /// Unresolved [`MermaidTheme::Auto`] defaults to `TokyoNightLight` in headless mode.
-    pub fn resolved_palette(&self) -> Option<ResolvedPalette> {
+    /// Resolves the merged [`DiagramColors`] if using a `beautiful-mermaid` preset or custom colors,
+    /// preserving which optional enrichment slots (`line`, `accent`, `muted`, `surface`, `border`)
+    /// were explicitly provided versus left to derive from `bg` + `fg`.
+    pub(crate) fn resolved_colors(&self) -> Option<DiagramColors> {
         let effective_theme = self.theme.resolve(false);
         let theme_colors = effective_theme.colors();
         let Some(colors) = self.colors.as_ref() else {
-            return theme_colors.map(|colors| colors.resolve());
+            return theme_colors;
         };
 
         let defaults = theme_colors.unwrap_or_else(|| {
@@ -294,7 +337,13 @@ impl RenderOptions {
         merged.muted = merged.muted.or(defaults.muted);
         merged.surface = merged.surface.or(defaults.surface);
         merged.border = merged.border.or(defaults.border);
-        Some(merged.resolve())
+        Some(merged)
+    }
+
+    /// Resolves the active [`ResolvedPalette`] if using a `beautiful-mermaid` preset or custom colors.
+    /// Unresolved [`MermaidTheme::Auto`] defaults to `TokyoNightLight` in headless mode.
+    pub fn resolved_palette(&self) -> Option<ResolvedPalette> {
+        self.resolved_colors().map(|colors| colors.resolve())
     }
 
     /// Computes effective canvas padding in logical points.

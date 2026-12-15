@@ -49,8 +49,12 @@ fn a_transparent_render_drops_the_chart_canvas_too() {
     let source = "xychart-beta\n  x-axis [a, b]\n  bar [1, 2]";
 
     for theme in [MermaidTheme::Default, MermaidTheme::ZincLight] {
-        let opaque = render_mermaid_uncached(source, &RenderOptions::with_theme(theme))
-            .expect("opaque render");
+        // The Merman planner paints the chart canvas; the transparent pass has to drop it.
+        let opaque = render_mermaid_uncached(
+            source,
+            &RenderOptions::with_theme(theme).xychart_native(false),
+        )
+        .expect("opaque render");
         assert!(
             opaque.svg.contains(r#"class="background""#),
             "{theme:?} keeps the chart canvas when opaque"
@@ -60,9 +64,13 @@ fn a_transparent_render_drops_the_chart_canvas_too() {
             "{theme:?} has our own backdrop too"
         );
 
-        let transparent =
-            render_mermaid_uncached(source, &RenderOptions::with_theme(theme).transparent(true))
-                .expect("transparent render");
+        let transparent = render_mermaid_uncached(
+            source,
+            &RenderOptions::with_theme(theme)
+                .xychart_native(false)
+                .transparent(true),
+        )
+        .expect("transparent render");
         assert!(
             !transparent.svg.contains(r#"class="background""#),
             "{theme:?}: a transparent render must not keep the chart canvas: {}",
@@ -70,6 +78,14 @@ fn a_transparent_render_drops_the_chart_canvas_too() {
         );
         assert!(!transparent.svg.contains("data-nsh-backdrop"));
         assert!(!transparent.svg.contains(r#"fill="white""#));
+
+        // The native chart never draws a canvas of its own in the first place.
+        let native =
+            render_mermaid_uncached(source, &RenderOptions::with_theme(theme).transparent(true))
+                .expect("native transparent render");
+        assert!(!native.svg.contains(r#"class="background""#));
+        assert!(!native.svg.contains("data-nsh-backdrop"));
+        assert!(native.svg.contains("data-xychart-colors"), "{}", native.svg);
     }
 }
 
@@ -179,6 +195,43 @@ fn cache_separates_every_render_option_and_evicts_at_capacity() {
 }
 
 #[test]
+fn cache_separates_an_unset_padding_from_an_explicit_zero_for_native_charts() {
+    let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    legacy_engine::clear_render_cache();
+
+    // A classic theme carries no palette, so `effective_padding` resolves `None` to 0 for the
+    // Merman pipeline while the native chart pipeline resolves it to 16. Keying the resolved
+    // value made the second request below reuse the first one's canvas.
+    let source = "xychart-beta\n  bar [2]";
+    let unset = RenderOptions::with_theme(MermaidTheme::Default);
+    let zero = RenderOptions::with_theme(MermaidTheme::Default).padding(0.0);
+
+    // Both orders: cached first, or cached second.
+    for (first, second) in [(&unset, &zero), (&zero, &unset)] {
+        legacy_engine::clear_render_cache();
+        let cached_first = render_mermaid(source, first).expect("first render");
+        let uncached_first = render_mermaid_uncached(source, first).expect("first uncached");
+        let cached_second = render_mermaid(source, second).expect("second render");
+        let uncached_second = render_mermaid_uncached(source, second).expect("second uncached");
+
+        assert_eq!(
+            cached_first, uncached_first,
+            "first request must match its uncached render"
+        );
+        assert_eq!(
+            cached_second, uncached_second,
+            "a second request with different padding must not hit the first entry"
+        );
+        assert_ne!(
+            cached_first.width, cached_second.width,
+            "an unset padding and an explicit zero produce different canvases"
+        );
+    }
+
+    legacy_engine::clear_render_cache();
+}
+
+#[test]
 fn cache_separates_light_and_dark_resolved_themes_and_shares_headless_auto_with_tokyo_night_light()
 {
     let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -253,4 +306,55 @@ fn opaque_canvas_uses_css_colors_and_falls_back_for_source_presets() {
         let out = render_mermaid_uncached(source, &options.clone().transparent(true)).unwrap();
         assert!(!out.svg.contains("data-nsh-backdrop"));
     }
+}
+
+/// The cache key has to carry the mode switches: the same source renders differently with
+/// them, and a hit from the wrong mode would hand back the wrong SVG.
+#[test]
+fn mode_switches_do_not_share_cache_entries() {
+    nsh_mermaid::clear_render_cache();
+    let source = "xychart-beta\n  x-axis [a, b]\n  bar [1, 2]";
+    let base = RenderOptions::with_theme(MermaidTheme::TokyoNight);
+
+    let native = render_mermaid(source, &base).expect("native render");
+    let merman =
+        render_mermaid(source, &base.clone().xychart_native(false)).expect("merman render");
+    assert_ne!(native.svg, merman.svg);
+    // A second lookup of each still returns its own variant.
+    assert_eq!(
+        render_mermaid(source, &base).expect("native cache hit").svg,
+        native.svg
+    );
+    assert_eq!(
+        render_mermaid(source, &base.clone().xychart_native(false))
+            .expect("merman cache hit")
+            .svg,
+        merman.svg
+    );
+
+    let resolved = render_mermaid(source, &base).expect("resolved render");
+    let css = render_mermaid(
+        source,
+        &base.clone().color_mode(nsh_mermaid::SvgColorMode::CssVars),
+    )
+    .expect("css-vars render");
+    assert!(css.svg.contains("var(--"));
+    assert!(!resolved.svg.contains("var(--"));
+    assert_eq!(
+        render_mermaid(source, &base)
+            .expect("resolved cache hit")
+            .svg,
+        resolved.svg
+    );
+
+    let interactive =
+        render_mermaid(source, &base.clone().interactive(true)).expect("interactive render");
+    assert_ne!(interactive.svg, resolved.svg);
+    assert_eq!(
+        render_mermaid(source, &base.clone().interactive(true))
+            .expect("interactive cache hit")
+            .svg,
+        interactive.svg
+    );
+    nsh_mermaid::clear_render_cache();
 }

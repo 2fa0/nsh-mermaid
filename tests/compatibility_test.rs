@@ -117,6 +117,18 @@ const MANUAL_CHECKS: &[ManualCheck] = &[
         differences: "无",
     },
     ManualCheck {
+        id: "xychart-vertical",
+        official_version: None,
+        setup: None,
+        differences: "原生渲染器：无坐标轴线与刻度线、点阵网格、同色系多系列色板",
+    },
+    ManualCheck {
+        id: "xychart-horizontal",
+        official_version: None,
+        setup: None,
+        differences: "原生渲染器：右侧圆角横向柱、分类标签按中文字宽右对齐",
+    },
+    ManualCheck {
         id: "quadrant-chart",
         official_version: None,
         setup: None,
@@ -205,6 +217,20 @@ const SAMPLES: &[Sample] = &[
         kind: DiagramType::State,
         syntax: "`choice` 与 `note`",
         source: "stateDiagram-v2\n  state check <<choice>>\n  [*] --> check\n  check --> Ok : valid\n  check --> Bad : invalid\n  note right of Bad : keep the last diagram",
+        terminal: Terminal::Supported,
+    },
+    Sample {
+        id: "xychart-vertical",
+        kind: DiagramType::XYChart,
+        syntax: "竖向柱 + 折线、坐标轴标题、图例",
+        source: "xychart-beta\n  title \"Revenue\"\n  x-axis \"Quarter\" [Q1, Q2, Q3]\n  y-axis \"USD (k)\" 0 --> 100\n  bar [42, 68, 55]\n  line [30, 55, 70]",
+        terminal: Terminal::Supported,
+    },
+    Sample {
+        id: "xychart-horizontal",
+        kind: DiagramType::XYChart,
+        syntax: "横向柱状图与中文分类标签",
+        source: "xychart-beta horizontal\n  x-axis \"月份\" [一月, 二月, 三月]\n  y-axis 0 --> 50\n  bar [12, 28, 41]",
         terminal: Terminal::Supported,
     },
     Sample {

@@ -14,15 +14,17 @@ use merman::{
 use crate::cache;
 pub use crate::cache::clear_render_cache;
 pub use crate::error::RenderError;
-use crate::options::RenderOptions;
+use crate::options::{RenderOptions, SvgColorMode};
 use crate::preprocess::{DiagramType, detect_diagram_type, parse_input};
 use crate::svg::canvas::try_apply_svg_canvas;
 use crate::svg::{
-    apply_svg_styles, encode_svg_data_uri, recolor_family_defaults, remove_chart_background,
+    apply_css_vars_with_source, apply_svg_styles, encode_svg_data_uri, recolor_family_defaults,
+    remove_chart_background,
 };
 pub use crate::theme::MermaidTheme;
-use crate::theme::ResolvedPalette;
 use crate::theme::directive::render_config_json;
+use crate::theme::{DiagramColors, ResolvedPalette};
+use crate::xychart::render_xychart_svg;
 
 /// Output of a headless Mermaid-to-SVG render.
 #[derive(Debug, Clone, PartialEq)]
@@ -81,10 +83,34 @@ pub fn render_mermaid_uncached(
         return Err(RenderError::EmptySource);
     }
 
-    let palette = options.resolved_palette();
+    let explicit_colors = options.resolved_colors();
+    let palette = explicit_colors.as_ref().map(DiagramColors::resolve);
     // One place decides what gets parsed and in which order (see `preprocess::parse_input`).
     let input = parse_input(trimmed).ok_or(RenderError::EmptySource)?;
     let family = detect_diagram_type(trimmed);
+
+    // XY charts have their own pipeline: Merman's chart renderer cannot express the dot grid,
+    // rounded bars or smooth lines. Try the raw source first, then the entity-decoded retry,
+    // and fall through to Merman for anything it does not recognise.
+    if family == DiagramType::XYChart && options.xychart_native {
+        let chart_palette = chart_palette(options, palette.as_ref());
+        let rendered = render_xychart_svg(
+            input.first(),
+            &chart_palette,
+            explicit_colors.as_ref(),
+            options,
+        )
+        .rendered()
+        .or_else(|| {
+            input.second().and_then(|decoded| {
+                render_xychart_svg(decoded, &chart_palette, explicit_colors.as_ref(), options)
+                    .rendered()
+            })
+        });
+        if let Some(svg) = rendered {
+            return finish_native_chart_svg(svg, options, &chart_palette);
+        }
+    }
     let use_dagre = family == DiagramType::Flowchart
         && [options.node_spacing, options.layer_spacing]
             .into_iter()
@@ -135,6 +161,11 @@ pub fn render_mermaid_uncached(
     let config = &prepared.metadata().effective_config;
     let uses_palette = palette.is_some() && config.get_str("theme") == Some("base");
     let background = (!options.transparent).then(|| {
+        if uses_palette && options.color_mode == SvgColorMode::CssVars {
+            // The root carries `--bg`, so a retheme reaches the backdrop too. Keeping it a
+            // variable also means a source that pins `#bg` for a node cannot freeze the canvas.
+            return "var(--bg)".to_string();
+        }
         let fallback = match palette.as_ref().filter(|_| uses_palette) {
             Some(palette) => palette.bg.as_str(),
             None if config.get_str("theme") == Some("dark")
@@ -170,6 +201,18 @@ pub fn render_mermaid_uncached(
         .ok_or_else(|| {
             RenderError::Engine("Canvas padding produces non-finite SVG dimensions".into())
         })?;
+    // Browser-only mode: resolve the renderer's own colors into variables *before* any custom
+    // CSS is injected. Scanning afterwards also rewrote hexes a user wrote on purpose and turned
+    // hex-like selectors into `var(…)`.
+    let svg = match palette.as_ref().filter(|_| uses_palette) {
+        Some(palette) if options.color_mode == SvgColorMode::CssVars => apply_css_vars_with_source(
+            &svg,
+            palette,
+            explicit_colors.as_ref(),
+            Some(rendered_source),
+        ),
+        _ => svg,
+    };
     let mut style = options.svg_style.clone();
     // XY chart font sizes are already resolved per role during layout.
     if family == DiagramType::XYChart {
@@ -178,6 +221,51 @@ pub fn render_mermaid_uncached(
     let svg = apply_svg_styles(&svg, &style);
     let data_uri = encode_svg_data_uri(&svg);
 
+    Ok(RenderedDiagram {
+        svg,
+        data_uri,
+        width,
+        height,
+    })
+}
+
+/// The palette a native XY chart paints with: the active theme's, or a neutral fallback for
+/// the classic Mermaid presets, which carry no `beautiful-mermaid` colors.
+fn chart_palette(options: &RenderOptions, palette: Option<&ResolvedPalette>) -> ResolvedPalette {
+    palette.cloned().unwrap_or_else(|| {
+        if options.theme.resolve(false).is_dark() {
+            DiagramColors::mono("#18181B", "#FAFAFA").resolve()
+        } else {
+            DiagramColors::mono("#FFFFFF", "#27272A").resolve()
+        }
+    })
+}
+
+/// Finishes a natively drawn chart the same way Merman output is finished: padding, backdrop,
+/// style overrides and the `data:` URI, so sizes and caching behave identically.
+fn finish_native_chart_svg(
+    svg: String,
+    options: &RenderOptions,
+    palette: &ResolvedPalette,
+) -> Result<RenderedDiagram, RenderError> {
+    let background = (!options.transparent).then(|| {
+        if options.color_mode == SvgColorMode::CssVars {
+            // The root tag carries `--bg`, so a browser can retheme even the backdrop.
+            "var(--bg)".to_string()
+        } else {
+            palette.bg.clone()
+        }
+    });
+    let padding = options.effective_padding(true);
+    let (svg, width, height) = try_apply_svg_canvas(&svg, background.as_deref(), padding)
+        .ok_or_else(|| {
+            RenderError::Engine("Canvas padding produces non-finite SVG dimensions".into())
+        })?;
+    let mut style = options.svg_style.clone();
+    // The chart resolves its own font sizes per role during layout.
+    style.font_size = None;
+    let svg = apply_svg_styles(&svg, &style);
+    let data_uri = encode_svg_data_uri(&svg);
     Ok(RenderedDiagram {
         svg,
         data_uri,

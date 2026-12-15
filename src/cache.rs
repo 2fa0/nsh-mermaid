@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Mutex, OnceLock};
 
 use crate::engine::RenderedDiagram;
-use crate::options::RenderOptions;
+use crate::options::{RenderOptions, SvgColorMode};
 use crate::theme::{DiagramColors, MermaidTheme};
 
 /// Maximum number of rendered diagrams retained in the in-memory LRU cache.
@@ -26,6 +26,11 @@ fn canonical_f32_bits(value: f32) -> u32 {
 }
 
 /// Normalized view of a request, used for both hashing and equality.
+///
+/// `padding` is keyed raw, not resolved: two requests that differ only in "unset" versus an
+/// explicit value must never share an entry, because the native chart pipeline resolves the
+/// default to 16px while the Merman pipeline resolves it to 0 for a classic theme. Keying the
+/// resolved value merged those two renders and the second request got the first one's canvas.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct ComparableKey<'a> {
     source: &'a str,
@@ -33,7 +38,7 @@ struct ComparableKey<'a> {
     colors: Option<&'a DiagramColors>,
     font: Option<&'a str>,
     transparent: bool,
-    padding_bits: u32,
+    padding_bits: Option<u32>,
     node_spacing_bits: Option<u32>,
     layer_spacing_bits: Option<u32>,
     custom_css: Option<&'a str>,
@@ -42,11 +47,13 @@ struct ComparableKey<'a> {
     font_size_bits: Option<u32>,
     font_weight: Option<u16>,
     opacity_bits: Option<u32>,
+    color_mode: SvgColorMode,
+    interactive: bool,
+    xychart_native: bool,
 }
 
 fn comparable_key<'a>(source: &'a str, options: &'a RenderOptions) -> ComparableKey<'a> {
     let theme = options.theme.resolve(false);
-    let has_palette = options.colors.is_some() || theme.is_beautiful_theme();
     let style = &options.svg_style;
     ComparableKey {
         source,
@@ -54,7 +61,7 @@ fn comparable_key<'a>(source: &'a str, options: &'a RenderOptions) -> Comparable
         colors: options.colors.as_ref(),
         font: options.font.as_deref(),
         transparent: options.transparent,
-        padding_bits: canonical_f32_bits(options.effective_padding(has_palette)),
+        padding_bits: options.padding.map(canonical_f32_bits),
         node_spacing_bits: options.node_spacing.map(canonical_f32_bits),
         layer_spacing_bits: options.layer_spacing.map(canonical_f32_bits),
         custom_css: style.custom_css.as_deref(),
@@ -63,6 +70,9 @@ fn comparable_key<'a>(source: &'a str, options: &'a RenderOptions) -> Comparable
         font_size_bits: style.font_size.map(canonical_f32_bits),
         font_weight: style.font_weight,
         opacity_bits: style.opacity.map(canonical_f32_bits),
+        color_mode: options.color_mode,
+        interactive: options.interactive,
+        xychart_native: options.xychart_native,
     }
 }
 

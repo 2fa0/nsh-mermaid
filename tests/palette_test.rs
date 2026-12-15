@@ -95,9 +95,11 @@ fn family_renderers_do_not_fall_back_to_mermaid_stock_palettes() {
     for stock in ["#fff4dd", "#ffd8b1"] {
         assert!(!xychart.contains(stock), "xychart still contains {stock}");
     }
+    // The native chart derives every series from the theme accent (Tokyo Night blue), so the
+    // theme color has to show up in the SVG.
     assert!(
-        xychart.contains("#628dea"),
-        "xychart should use the series palette"
+        xychart.contains("#7aa2f7"),
+        "xychart should use the accent-derived series palette"
     );
 
     let git = render(

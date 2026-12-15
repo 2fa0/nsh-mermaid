@@ -306,3 +306,81 @@ fn renders_escaped_edges_after_comments_with_quotes() {
     let output = render_mermaid_ascii(source, &AsciiRenderOptions::default()).unwrap();
     assert!(output.contains("►") && output.contains('A') && output.contains('B'));
 }
+
+/// Slash characters are legal in labels, so the check skips anything between two box borders.
+/// Edges themselves must stay orthogonal: a diagonal there means a router regressed.
+#[test]
+fn standard_samples_route_edges_orthogonally() {
+    let samples = [
+        (
+            "flowchart",
+            "flowchart LR\n  A[Input] -->|parse| B[Engine] --> C[Output]",
+        ),
+        (
+            "flowchart-slashes",
+            "flowchart LR\n  A[feature/auth] --> B[v1.0/rc1]",
+        ),
+        (
+            "state",
+            "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running : start\n  Running --> [*]",
+        ),
+        (
+            "sequence",
+            "sequenceDiagram\n  participant A as Client\n  participant B as Server\n  A->>B: Request\n  B-->>A: Response",
+        ),
+        (
+            "class",
+            "classDiagram\n  class MermaidView {\n    +String code\n  }\n  MermaidView <|-- Preview",
+        ),
+        (
+            "er",
+            "erDiagram\n  USER ||--o{ ORDER : places\n  USER {\n    uuid id PK\n  }",
+        ),
+        (
+            "xychart",
+            "xychart-beta\n  title \"Sales\"\n  x-axis [Q1, Q2, Q3]\n  y-axis \"Revenue\" 0 --> 100\n  bar [30, 60, 90]",
+        ),
+    ];
+    for (name, source) in samples {
+        let output = render_mermaid_ascii(source, &AsciiRenderOptions::default())
+            .unwrap_or_else(|err| panic!("{name} should render: {err}"));
+        nsh_mermaid::ascii::validate::assert_no_diagonals(&output, name);
+    }
+}
+
+/// A terminal canvas is sized by the data, so a chart with thousands of categories times dozens
+/// of series must be refused with a clear error instead of allocating gigabytes first.
+#[test]
+fn an_enormous_terminal_chart_is_refused_with_a_typed_error() {
+    let categories: Vec<String> = (0..1_000).map(|index| format!("c{index}")).collect();
+    let mut source = format!(
+        "xychart-beta\n  x-axis [{}]\n  y-axis 0 --> 10\n",
+        categories.join(", ")
+    );
+    for series in 0..20 {
+        let values: Vec<String> = (0..1_000)
+            .map(|index| format!("{:.2}", (index % 7 + series) as f64 / 7.0))
+            .collect();
+        source.push_str(&format!("  bar [{}]\n", values.join(", ")));
+    }
+    match render_mermaid_ascii(&source, &AsciiRenderOptions::default()) {
+        Err(RenderError::TooLarge(message)) => assert!(message.contains("canvas"), "{message}"),
+        other => panic!(
+            "expected a typed TooLarge error, got {:?}",
+            other.map(|text| text.len())
+        ),
+    }
+}
+
+/// Odd bar groups must have room for every series: a horizontal group used to be taller than its
+/// category band, so the later bars overwrote the earlier category and the value axis.
+#[test]
+fn terminal_grouped_bars_keep_each_category_to_its_own_rows() {
+    let source = "xychart-beta horizontal\n  x-axis [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10]\n  y-axis 0 --> 10\n  bar [8, 5, 6, 4, 7, 3, 9, 2, 5, 6]\n  bar [6, 7, 4, 8, 5, 6, 3, 7, 4, 5]\n  bar [4, 6, 8, 5, 3, 7, 6, 4, 8, 3]";
+    let output = render_mermaid_ascii(source, &AsciiRenderOptions::default()).expect("renders");
+    let bar_rows = output
+        .lines()
+        .filter(|line| line.contains('█') && line.contains('│'))
+        .count();
+    assert_eq!(bar_rows, 30, "{output}");
+}

@@ -9,6 +9,7 @@
 
 pub mod ansi;
 pub mod canvas;
+pub mod validate;
 
 use merman::ascii::{
     AsciiColorMode, AsciiColorRole, AsciiColorTheme, AsciiRenderOptions as TerminalOptions,
@@ -18,11 +19,13 @@ use merman::{AsciiRequest, OperationControl, RenderOutput, RenderRequest};
 
 use crate::engine::renderer;
 use crate::error::RenderError;
-use crate::preprocess::parse_input;
+use crate::preprocess::{DiagramType, detect_diagram_type, parse_input};
 use crate::theme::{DiagramColors, MermaidTheme, parse_hex_rgb};
+use crate::xychart::parser::{XYParseOutcome, parse as parse_xychart};
 
-pub use ansi::{AsciiTheme, CharRole, ColorMode, diagram_colors_to_ascii_theme};
+pub use ansi::{AsciiTheme, CharRole, ColorMode, detect_color_mode, diagram_colors_to_ascii_theme};
 pub use canvas::{AsciiCanvas, Glyphs};
+pub use validate::{DiagonalPosition, assert_no_diagonals, find_diagonal_lines};
 
 /// Options controlling ASCII / Unicode terminal rendering, mirroring `beautiful-mermaid`'s
 /// `AsciiRenderOptions`.
@@ -108,6 +111,14 @@ impl AsciiRenderOptions {
     }
 }
 
+/// Resolves [`ColorMode::Auto`] against the current environment; every other mode is kept.
+pub(crate) fn effective_mode(mode: ColorMode) -> ColorMode {
+    match mode {
+        ColorMode::Auto => detect_color_mode(),
+        mode => mode,
+    }
+}
+
 /// Renders Mermaid source text into a Unicode or pure-ASCII diagram string.
 pub fn render_mermaid_ascii(
     source: &str,
@@ -118,12 +129,35 @@ pub fn render_mermaid_ascii(
         return Err(RenderError::EmptySource);
     }
 
-    let color_mode = match options.color_mode {
+    let input = parse_input(source).ok_or(RenderError::EmptySource)?;
+
+    // XY charts get a purpose-built terminal renderer; try the raw source first, then the
+    // entity-decoded retry, and hand anything it does not parse to Merman like before.
+    if detect_diagram_type(trimmed) == DiagramType::XYChart {
+        let parsed = match parse_xychart(input.first()) {
+            XYParseOutcome::Parsed(chart) => Some(chart),
+            XYParseOutcome::FallbackToMerman => {
+                input
+                    .second()
+                    .and_then(|decoded| match parse_xychart(decoded) {
+                        XYParseOutcome::Parsed(chart) => Some(chart),
+                        XYParseOutcome::FallbackToMerman => None,
+                    })
+            }
+        };
+        if let Some(chart) = parsed {
+            return crate::xychart::ascii::render(&chart, options);
+        }
+    }
+
+    let color_mode = match effective_mode(options.color_mode) {
         ColorMode::None => AsciiColorMode::Plain,
         ColorMode::Ansi16 => AsciiColorMode::Ansi16,
         ColorMode::Ansi256 => AsciiColorMode::Ansi256,
         ColorMode::TrueColor => AsciiColorMode::TrueColor,
         ColorMode::Html => AsciiColorMode::Html,
+        // `effective_mode` already resolved it; keep the match exhaustive.
+        ColorMode::Auto => AsciiColorMode::Plain,
     };
     let mut terminal = if options.use_ascii {
         TerminalOptions::ascii()
@@ -171,7 +205,6 @@ pub fn render_mermaid_ascii(
             },
         ))
     };
-    let input = parse_input(source).ok_or(RenderError::EmptySource)?;
     let output = render(input.first())
         .or_else(|error| {
             // A crash or a layout failure is not something decoding entities can fix.

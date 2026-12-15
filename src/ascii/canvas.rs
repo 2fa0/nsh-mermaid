@@ -1,6 +1,6 @@
 //! 2D character + semantic-role canvas for Unicode / pure-ASCII box-drawing diagrams.
 
-use super::ansi::{AsciiTheme, CharRole, ColorMode, colorize_line};
+use super::ansi::{AsciiTheme, CharRole, ColorMode, colorize_line_with_hex};
 
 /// Sentinel stored in the trailing cell of a double-width (CJK / fullwidth) character.
 pub(crate) const WIDE_CONT: char = '\0';
@@ -123,35 +123,79 @@ impl Glyphs {
 }
 
 /// Auto-growing 2D character canvas paired with per-cell [`CharRole`] tags.
+///
+/// Growth is bounded by [`AsciiCanvas::MAX_CELLS`] and [`AsciiCanvas::MAX_DIMENSION`]. A write
+/// that would cross either limit is dropped rather than allocating past the budget; charts check
+/// their text width up front so a dropped write means a refused render, not a clipped one.
 #[derive(Debug, Clone)]
 pub struct AsciiCanvas {
     rows: Vec<Vec<char>>,
     roles: Vec<Vec<Option<CharRole>>>,
     /// Combining marks, variation selectors and joiners attached to the glyph in the same cell.
     marks: Vec<Vec<String>>,
+    /// Optional per-cell color override, used by multi-series charts.
+    hexes: Vec<Vec<Option<String>>>,
+    /// Cells currently allocated in one layer, summed over the rows.
+    cells: usize,
 }
 
 impl AsciiCanvas {
+    /// Largest number of cells one canvas may allocate (two megabytes of `char` per layer, four
+    /// layers in total). A chart that needs more is refused instead of exhausting memory.
+    pub const MAX_CELLS: usize = 2_000_000;
+    /// Largest width or height, so one absurd dimension cannot hide behind a small other one.
+    pub const MAX_DIMENSION: usize = 16_384;
+
+    /// A canvas within [`AsciiCanvas::MAX_CELLS`], or `None` when the request is too large.
+    ///
+    /// Callers that size a canvas from untrusted input should use this instead of [`Self::new`].
+    pub fn try_new(width: usize, height: usize) -> Option<Self> {
+        if width > Self::MAX_DIMENSION || height > Self::MAX_DIMENSION {
+            return None;
+        }
+        if width.checked_mul(height)? > Self::MAX_CELLS {
+            return None;
+        }
+        Some(Self::new(width, height))
+    }
+
     pub fn new(width: usize, height: usize) -> Self {
         Self {
             rows: vec![vec![' '; width]; height],
             roles: vec![vec![None; width]; height],
             marks: vec![vec![String::new(); width]; height],
+            hexes: vec![vec![None; width]; height],
+            cells: width.saturating_mul(height),
         }
     }
 
-    fn ensure_size(&mut self, x: usize, y: usize) {
+    /// Grows the canvas so `(x, y)` exists, within the dimension and cell budgets.
+    ///
+    /// Returns `false` when the cell cannot be represented without crossing a limit; callers then
+    /// drop the write. A long label used to grow a row past 16,384 columns regardless of the
+    /// budget enforced by [`Self::try_new`].
+    fn ensure_size(&mut self, x: usize, y: usize) -> bool {
+        if x >= Self::MAX_DIMENSION || y >= Self::MAX_DIMENSION {
+            return false;
+        }
         if y >= self.rows.len() {
             self.rows.resize_with(y + 1, Vec::new);
             self.roles.resize_with(y + 1, Vec::new);
             self.marks.resize_with(y + 1, Vec::new);
+            self.hexes.resize_with(y + 1, Vec::new);
         }
         if x >= self.rows[y].len() {
-            let new_w = x + 1;
-            self.rows[y].resize(new_w, ' ');
-            self.roles[y].resize(new_w, None);
-            self.marks[y].resize(new_w, String::new());
+            let added = x + 1 - self.rows[y].len();
+            if self.cells.saturating_add(added) > Self::MAX_CELLS {
+                return false;
+            }
+            self.cells += added;
+            self.rows[y].resize(x + 1, ' ');
+            self.roles[y].resize(x + 1, None);
+            self.marks[y].resize(x + 1, String::new());
+            self.hexes[y].resize(x + 1, None);
         }
+        true
     }
 
     /// Empties one cell, taking along any wide glyph it is part of.
@@ -166,6 +210,7 @@ impl AsciiCanvas {
             self.rows[y][x - 1] = ' ';
             self.roles[y][x - 1] = None;
             self.marks[y][x - 1].clear();
+            self.hexes[y][x - 1] = None;
         }
         if self.rows[y][x] != ' '
             && self.rows[y][x] != WIDE_CONT
@@ -175,25 +220,44 @@ impl AsciiCanvas {
             self.rows[y][x + 1] = ' ';
             self.roles[y][x + 1] = None;
             self.marks[y][x + 1].clear();
+            self.hexes[y][x + 1] = None;
         }
         self.rows[y][x] = ' ';
         self.roles[y][x] = None;
         self.marks[y][x].clear();
+        self.hexes[y][x] = None;
     }
 
     /// Writes one cell without touching its neighbours (the caller erased them already).
     fn put(&mut self, x: usize, y: usize, ch: char, role: CharRole) {
-        self.ensure_size(x, y);
+        if !self.ensure_size(x, y) {
+            return;
+        }
         self.rows[y][x] = ch;
         self.roles[y][x] = Some(role);
         self.marks[y][x].clear();
+        self.hexes[y][x] = None;
     }
 
     /// Writes one character, detaching any wide glyph it lands on.
     pub fn set(&mut self, x: usize, y: usize, ch: char, role: CharRole) {
-        self.ensure_size(x, y);
+        if !self.ensure_size(x, y) {
+            return;
+        }
         self.erase(x, y);
         self.put(x, y, ch, role);
+    }
+
+    /// Writes one character and gives that cell its own color, ignoring the role palette.    ///
+    /// Multi-series terminal charts use this: the axis keeps the theme colors while each bar or
+    /// line keeps its own shade, and a wide glyph still occupies both of its cells.
+    pub fn set_colored(&mut self, x: usize, y: usize, ch: char, role: CharRole, hex: Option<&str>) {
+        self.set(x, y, ch, role);
+        if let Some(hex) = hex
+            && let Some(cell) = self.hexes.get_mut(y).and_then(|row| row.get_mut(x))
+        {
+            *cell = Some(hex.to_string());
+        }
     }
 
     /// Writes `text` at `(x, y)`, keeping combining marks with the glyph they modify.
@@ -216,7 +280,9 @@ impl AsciiCanvas {
                 base = None;
                 continue;
             }
-            self.ensure_size(col + w - 1, y);
+            if !self.ensure_size(col + w - 1, y) {
+                break;
+            }
             for cell in col..col + w {
                 self.erase(cell, y);
             }
@@ -362,6 +428,15 @@ impl AsciiCanvas {
         }
     }
 
+    /// Reads one cell for collision checks (`' '` outside the canvas).
+    pub fn get(&self, x: usize, y: usize) -> char {
+        self.rows
+            .get(y)
+            .and_then(|row| row.get(x))
+            .copied()
+            .unwrap_or(' ')
+    }
+
     /// Renders the canvas to a trimmed multi-line string with optional ANSI / HTML coloring.
     pub fn render_to_string(&self, theme: &AsciiTheme, mode: ColorMode) -> String {
         let mut lines: Vec<String> = self
@@ -369,7 +444,8 @@ impl AsciiCanvas {
             .iter()
             .zip(self.roles.iter())
             .zip(self.marks.iter())
-            .map(|((row, role_row), mark_row)| {
+            .zip(self.hexes.iter())
+            .map(|(((row, role_row), mark_row), hex_row)| {
                 let trimmed_len = row
                     .iter()
                     .rposition(|&c| c != ' ')
@@ -379,18 +455,21 @@ impl AsciiCanvas {
                 // already prints both columns) and append each cell's combining marks.
                 let mut chars = Vec::with_capacity(trimmed_len);
                 let mut roles = Vec::with_capacity(trimmed_len);
+                let mut hexes = Vec::with_capacity(trimmed_len);
                 for x in 0..trimmed_len {
                     if row[x] == WIDE_CONT {
                         continue;
                     }
                     chars.push(row[x]);
                     roles.push(role_row[x]);
+                    hexes.push(hex_row[x].as_deref());
                     for mark in mark_row[x].chars() {
                         chars.push(mark);
                         roles.push(role_row[x]);
+                        hexes.push(hex_row[x].as_deref());
                     }
                 }
-                colorize_line(&chars, &roles, theme, mode)
+                colorize_line_with_hex(&chars, &roles, &hexes, theme, mode)
             })
             .collect();
 
@@ -405,6 +484,46 @@ impl AsciiCanvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The budget gate: oversized requests are refused before anything is allocated, so this test
+    /// stays cheap.
+    #[test]
+    fn try_new_refuses_requests_above_the_budget() {
+        assert!(AsciiCanvas::try_new(0, 0).is_some());
+        assert!(AsciiCanvas::try_new(1, 1).is_some());
+        // One row over the cell budget, inside both dimension limits.
+        let width = 1_024;
+        let height = AsciiCanvas::MAX_CELLS / width + 1;
+        assert!(height <= AsciiCanvas::MAX_DIMENSION);
+        assert!(AsciiCanvas::try_new(width, height).is_none());
+        // One dimension over the limit, with a tiny product.
+        assert!(AsciiCanvas::try_new(AsciiCanvas::MAX_DIMENSION + 1, 1).is_none());
+        assert!(AsciiCanvas::try_new(1, AsciiCanvas::MAX_DIMENSION + 1).is_none());
+        // A product that would overflow `usize`.
+        assert!(AsciiCanvas::try_new(usize::MAX, usize::MAX).is_none());
+    }
+
+    /// Growth after construction is bounded too: a long label used to widen its row without any
+    /// limit, whatever `try_new` had checked.
+    #[test]
+    fn growth_respects_the_column_budget() {
+        let mut canvas = AsciiCanvas::new(1, 1);
+        for column in 0..AsciiCanvas::MAX_DIMENSION + 10 {
+            canvas.set(column, 0, 'x', CharRole::Text);
+        }
+        assert_eq!(canvas.get(AsciiCanvas::MAX_DIMENSION - 1, 0), 'x');
+        assert_eq!(canvas.get(AsciiCanvas::MAX_DIMENSION, 0), ' ');
+
+        // A row that cannot grow keeps its existing content instead of panicking.
+        canvas.write_text(
+            0,
+            1,
+            &"y".repeat(AsciiCanvas::MAX_DIMENSION + 5),
+            CharRole::Text,
+        );
+        assert_eq!(canvas.get(0, 1), 'y');
+        assert_eq!(canvas.get(AsciiCanvas::MAX_DIMENSION, 1), ' ');
+    }
 
     #[test]
     fn draws_multi_section_box_and_trims_trailing_whitespace() {

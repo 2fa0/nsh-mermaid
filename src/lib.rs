@@ -54,7 +54,8 @@
 //! still being written), [`diagnostic`] (structured parse failures with positions),
 //! [`layout`] (fit-to-width sizing), [`preprocess`] (source detection and entity decoding),
 //! [`theme`] and [`mod@svg`] (palettes and SVG post-processing), [`ascii`] (terminal
-//! rendering), [`options`] (every render setting) and the `component` module with the `nsh`
+//! rendering, including its diagonal-routing checks), [`xychart`] (the native XY chart
+//! pipeline), [`options`] (every render setting) and the `component` module with the `nsh`
 //! feature (the NSH view).
 //!
 //! Every entry point shows up as a re-export below; the modules explain them in depth.
@@ -73,12 +74,14 @@ pub mod preprocess;
 pub mod stream;
 pub mod svg;
 pub mod theme;
+pub mod xychart;
 
 #[cfg(feature = "nsh")]
 pub mod component;
 
 pub use ascii::{
-    AsciiRenderOptions, AsciiTheme, ColorMode, diagram_colors_to_ascii_theme, render_mermaid_ascii,
+    AsciiRenderOptions, AsciiTheme, ColorMode, detect_color_mode, diagram_colors_to_ascii_theme,
+    render_mermaid_ascii,
 };
 pub use cache::{CACHE_CAPACITY, clear_render_cache, render_cache_len};
 pub use debounce::{Coalescer, DEFAULT_MAX_WAIT_MS, DEFAULT_QUIET_MS, DebouncePolicy, Due};
@@ -89,7 +92,7 @@ pub use engine::{
 };
 pub use error::RenderError;
 pub use layout::{DisplayBounds, SizeError, display_size};
-pub use options::{DEFAULT_PADDING, RenderOptionOverrides, RenderOptions};
+pub use options::{DEFAULT_PADDING, RenderOptionOverrides, RenderOptions, SvgColorMode};
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError, PngOptions};
 pub use preprocess::{DiagramType, decode_xml_entities, detect_diagram_type};
@@ -97,7 +100,7 @@ pub use stream::{Commit, ViewContent, ViewState};
 pub use svg::SvgStyleOptions;
 pub use theme::{
     DiagramColors, MermaidTheme, ResolvedPalette, ShikiTheme, ShikiTokenColor, from_shiki_theme,
-    is_dark_hex, mix_hex,
+    from_shiki_theme_json, is_dark_hex, mix_hex,
 };
 
 #[cfg(feature = "nsh")]
