@@ -97,6 +97,8 @@ function App() {
   const selectedTheme = signal<MermaidThemeName>("auto");
   const transparent = signal(false);
   const useMonoOverride = signal(false);
+  // Fits every diagram into 320 points, the narrowest window §03 asks about.
+  const fitContain = signal(false);
   const streamBlock = signal("A");
   const streamCode = signal("");
   const streamStep = signal(0);
@@ -225,6 +227,16 @@ function App() {
             {() => (useMonoOverride() ? "Mono Mode (#0a1628 / #60a5fa): ON" : "Try Mono Mode")}
           </Text>
         </Button>
+
+        <Button
+          onPress={() => fitContain.set(!fitContain())}
+          class="px-2.5 py-1 rounded-md border border-border"
+          classList={{ "bg-accent": fitContain() }}
+        >
+          <Text class="text-xs text-foreground">
+            {() => (fitContain() ? "Fit 320: ON" : "Fit 320: OFF")}
+          </Text>
+        </Button>
       </View>
 
       <View class="gap-2 rounded-xl border border-border p-3">
@@ -272,6 +284,8 @@ function App() {
           darkTheme="tokyo-night"
           colors={useMonoOverride() ? MONO_PRESET : undefined}
           transparent={transparent()}
+          fit={fitContain() ? "contain" : undefined}
+          maxWidth={fitContain() ? 320 : undefined}
         />
       </Scroll>
     </View>

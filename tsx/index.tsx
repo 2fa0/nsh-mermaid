@@ -49,6 +49,15 @@ export interface MermaidDiagramProps {
   width?: number;
   /** Optional explicit height in logical points. */
   height?: number;
+  /**
+   * `"contain"` scales the diagram down to `maxWidth` / `maxHeight`; omitted keeps the
+   * explicit or natural size. A diagram is never enlarged.
+   */
+  fit?: "contain";
+  /** Upper bound on the width in logical points, used by `fit="contain"`. */
+  maxWidth?: number;
+  /** Upper bound on the height in logical points, used by `fit="contain"`. */
+  maxHeight?: number;
   /** Wrap the diagram in a horizontally scrollable container (default: `true`). */
   scrollable?: boolean;
   /**
@@ -104,6 +113,9 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
       fontSize={props.fontSize}
       width={props.width}
       height={props.height}
+      fit={props.fit}
+      maxWidth={props.maxWidth}
+      maxHeight={props.maxHeight}
       streaming={props.streaming}
       streamId={props.streamId}
       debounceMs={props.debounceMs}

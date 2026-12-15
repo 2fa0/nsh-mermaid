@@ -4,6 +4,7 @@ use nsh_core::prelude::*;
 
 use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 use crate::engine::render_mermaid;
+use crate::layout::{DisplayBounds, display_size};
 use crate::options::{RenderOptionOverrides, RenderOptions};
 use crate::stream::{ViewContent, ViewState};
 use crate::theme::MermaidTheme;
@@ -65,6 +66,13 @@ pub struct MermaidViewProps {
     pub width: Prop<Option<f32>>,
     /// Optional explicit height in logical points; defaults to the SVG's natural height.
     pub height: Prop<Option<f32>>,
+    /// `"contain"` scales the diagram down to fit `max_width` / `max_height`; omitted keeps
+    /// the explicit or natural size. A diagram is never enlarged.
+    pub fit: Prop<Option<String>>,
+    /// Upper bound on the width in logical points, used by `fit = "contain"`.
+    pub max_width: Prop<Option<f32>>,
+    /// Upper bound on the height in logical points, used by `fit = "contain"`.
+    pub max_height: Prop<Option<f32>>,
     /// Optional accessible label for screen readers.
     pub label: Prop<Option<String>>,
     /// Treat `code` as still being generated: a source that does not parse keeps the last
@@ -193,8 +201,16 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
 
     view().child(dynamic(move || match rendered.get() {
         ViewContent::Diagram(diagram) => {
-            let w = props.width.get().unwrap_or(diagram.width);
-            let h = props.height.get().unwrap_or(diagram.height);
+            let bounds = DisplayBounds {
+                fit_contain: props.fit.get().as_deref() == Some("contain"),
+                width: props.width.get(),
+                height: props.height.get(),
+                max_width: props.max_width.get(),
+                max_height: props.max_height.get(),
+            };
+            // Sizing never invalidates a diagram that rendered: fall back to its own size.
+            let (w, h) = display_size(diagram.width, diagram.height, &bounds)
+                .unwrap_or((diagram.width, diagram.height));
             let label = props
                 .label
                 .get()
