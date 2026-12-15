@@ -19,11 +19,25 @@ export interface MermaidRenderEvent {
   height: number;
 }
 
+/** Structured category for [`MermaidErrorEvent`], enabling recovery UI without string matching. */
+export type MermaidErrorKind =
+  | "empty"
+  | "no_diagram"
+  | "source_too_large"
+  | "output_too_large"
+  | "too_large"
+  | "timeout"
+  | "cancelled"
+  | "parse"
+  | "engine";
+
 /**
  * What a failed render reports: the render error, plus the parser's own diagnostic when it
  * has one.
  */
 export interface MermaidErrorEvent {
+  /** Structured error category from the Rust renderer. */
+  kind: MermaidErrorKind;
   /** The render error, for example `Mermaid render error: …`. */
   message: string;
   /** The parser's message without the prefix. */
@@ -129,6 +143,8 @@ export interface MermaidDiagramProps {
    * still being written keeps the previous diagram instead of reporting an error.
    */
   onError?: (event: MermaidErrorEvent) => void;
+  /** Bypass default source/SVG/timeout limits for large diagrams requested explicitly by the user. */
+  bypassLimits?: boolean;
   /** Accessible label for screen readers. */
   label?: string;
   class?: string;
@@ -176,6 +192,7 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
       showStreamStats={props.showStreamStats}
       onRender={props.onRender}
       onError={props.onError}
+      bypassLimits={props.bypassLimits}
       label={props.label}
     />
   );
@@ -195,4 +212,19 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
   );
 }
 
+export {
+  MermaidBridge,
+  exportMermaidPngBase64,
+  exportMermaidSvg,
+  getMermaidCapabilities,
+  type MermaidCapabilities,
+  type MermaidExportOptions,
+} from "./bridge";
+export { MermaidViewer, type MermaidViewerProps } from "./viewer";
+export {
+  createMermaidCodeBlockRenderer,
+  isMermaidLanguage,
+  type MermaidCodeBlockOptions,
+  type TextViewCodeBlock,
+} from "./text-view";
 export { MermaidView };

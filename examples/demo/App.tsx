@@ -1,8 +1,10 @@
 import { mount, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, TextView } from "nsh/base";
 import {
   BEAUTIFUL_THEMES,
   MermaidDiagram,
+  MermaidViewer,
+  createMermaidCodeBlockRenderer,
   type DiagramColors,
   type MermaidThemeName,
 } from "nsh-mermaid/tsx";
@@ -108,6 +110,26 @@ const MONO_PRESET: DiagramColors = {
   fg: "#60a5fa",
 };
 
+const MARKDOWN_SAMPLE = [
+  "### AI Agent Architecture",
+  "",
+  "Mixed Markdown rendered via `nsh/base` `<TextView>` + `createMermaidCodeBlockRenderer`:",
+  "",
+  "```mermaid",
+  "flowchart LR",
+  "  Prompt[User Prompt] --> Agent[AI Agent]",
+  "  Agent --> TextView[NSH TextView]",
+  "  TextView --> Viewer[MermaidViewer]",
+  "```",
+  "",
+  "Non-Mermaid fenced blocks fall back cleanly:",
+  "",
+  "```rust",
+  "let options = RenderOptions::with_theme(MermaidTheme::Auto);",
+  "let diagram = render_mermaid(source, &options)?;",
+  "```",
+].join("\n");
+
 function App() {
   const selectedId = signal(SAMPLES[0].id);
   const selectedTheme = signal<MermaidThemeName>("auto");
@@ -115,6 +137,7 @@ function App() {
   const useMonoOverride = signal(false);
   // Fits every diagram into 320 points, the narrowest window §03 asks about.
   const fitContain = signal(false);
+  const showMarkdownDemo = signal(false);
   const streamBlock = signal("A");
   const streamCode = signal("");
   // Progress is "done / total" with the unit of the current mode: segments while stepping by
@@ -349,6 +372,16 @@ function App() {
             {() => (fitContain() ? "Fit 320: ON" : "Fit 320: OFF")}
           </Text>
         </Button>
+
+        <Button
+          onPress={() => showMarkdownDemo.set(!showMarkdownDemo())}
+          class="px-2.5 py-1 rounded-md border border-border"
+          classList={{ "bg-accent": showMarkdownDemo() }}
+        >
+          <Text class="text-xs text-foreground">
+            {() => (showMarkdownDemo() ? "TextView Markdown: ON" : "TextView Markdown: OFF")}
+          </Text>
+        </Button>
       </View>
 
       <View class="gap-2 rounded-xl border border-border p-3">
@@ -422,15 +455,34 @@ function App() {
       </View>
 
       <Scroll class="flex-1 rounded-xl border border-border bg-card p-4">
-        <MermaidDiagram
-          code={currentSample().code}
-          theme={useMonoOverride() ? "base" : selectedTheme()}
-          darkTheme="tokyo-night"
-          colors={useMonoOverride() ? MONO_PRESET : undefined}
-          transparent={transparent()}
-          fit={fitContain() ? "contain" : undefined}
-          maxWidth={fitContain() ? 320 : undefined}
-        />
+        {() =>
+          showMarkdownDemo() ? (
+            <TextView
+              markdown={MARKDOWN_SAMPLE}
+              class="gap-3 text-sm text-foreground"
+              renderCodeBlock={createMermaidCodeBlockRenderer({
+                streamIdPrefix: "demo-md",
+                diagramProps: {
+                  theme: useMonoOverride() ? "base" : selectedTheme(),
+                  darkTheme: "tokyo-night",
+                  colors: useMonoOverride() ? MONO_PRESET : undefined,
+                  transparent: transparent(),
+                },
+              })}
+            />
+          ) : (
+            <MermaidViewer
+              title={currentSample().label}
+              code={currentSample().code}
+              theme={useMonoOverride() ? "base" : selectedTheme()}
+              darkTheme="tokyo-night"
+              colors={useMonoOverride() ? MONO_PRESET : undefined}
+              transparent={transparent()}
+              fit={fitContain() ? "contain" : undefined}
+              maxWidth={fitContain() ? 320 : undefined}
+            />
+          )
+        }
       </Scroll>
     </View>
   );

@@ -2,6 +2,9 @@
   "name": "nsh-mermaid-demo",
   "id": "dev.nsh.mermaid.demo",
   "version": "0.1.0",
+  "capabilities": {
+    "clipboard": true
+  },
   "dependencies": {
     "nsh-mermaid": {
       "path": "../.."
