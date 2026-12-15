@@ -1,6 +1,6 @@
 # 用 Rust 生成第一张 Mermaid 流程图
 
-准备好 Rust 1.97+ 和 Cargo（只有无头引擎时可以降到 1.95），首次构建需要联网下载依赖。下面固定使用已验证的 [0.5.0 标签](https://github.com/2fa0/nsh-mermaid/tree/0.5.0)，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
+准备好 Rust 1.97+ 和 Cargo（只有无头引擎时可以降到 1.95），首次构建需要联网下载依赖。下面固定使用 `0.6.0` 标签，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
 
 ## 1. 创建项目
 
@@ -12,7 +12,7 @@ cd mermaid-demo
 把下面一行加到 `Cargo.toml` 已有的 `[dependencies]` 下。已有同名依赖时，替换那一行。
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.5.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.6.0", default-features = false, features = ["fast"] }
 ```
 
 ## 2. 替换 src/main.rs
@@ -60,7 +60,7 @@ let diagram = render_mermaid(source, &options)?;
 `to_png` 从 `0.4.0` 起提供，要显式打开 `png` feature：
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.5.0", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.6.0", default-features = false, features = ["fast", "png"] }
 ```
 
 ```rust
@@ -97,13 +97,13 @@ nsh-mermaid-cli render diagram.mmd --format unicode
 
 ## 用 `main` 上的开发版
 
-`main` 上有还没打标签的改动（资源预算、内存感知缓存、异步渲染）。试用时把依赖换成：
+想试用 `main` 上尚未打标签的改动时，把依赖换成：
 
 ```toml
 nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
 ```
 
-`main` 上的接口不保证兼容。已经发布的 `0.4.0` 把 `MermaidViewProps` 的字段从 23 个扩到 31 个，逐字段写结构体字面量的代码需要补 `..Default::default()`；`0.5.0` 又在视图层把 `ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`，并新增 `on_render` / `on_error`。两次迁移的写法见 README 的「从 0.4 升级到 0.5」一节。
+`main` 上的接口不保证向后兼容。各版本的破坏性升级与迁移写法（含 `0.6.0` 的 `RenderError` 新变体与 `MermaidViewProps` 字段增长）见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## XY 图、主题 JSON 与浏览器换肤（0.4.0 起）
 

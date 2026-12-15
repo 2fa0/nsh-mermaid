@@ -1,0 +1,100 @@
+# 独立 CLI 与 JSON / NDJSON Worker 指南
+
+`nsh-mermaid-cli` 是零 NSH 依赖、零浏览器的独立可执行文件，适合在终端预览图表、CI 批量导出 SVG / PNG，或让 Go、Python、Node.js、Swift 等语言通过 stdin / stdout 调用。
+
+## 下载预编译二进制
+
+从 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 下载对应平台压缩包（内置 `png` 支持、示例 `sample.mmd`、`USAGE.txt` 与文档）：
+
+| 系统 | 架构 | 压缩包 |
+| --- | --- | --- |
+| macOS | Apple Silicon | `nsh-mermaid-cli-aarch64-apple-darwin.tar.gz` |
+| macOS | Intel | `nsh-mermaid-cli-x86_64-apple-darwin.tar.gz` |
+| Linux | x86_64 | `nsh-mermaid-cli-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux | arm64 | `nsh-mermaid-cli-aarch64-unknown-linux-gnu.tar.gz` |
+| Windows | x86_64 | `nsh-mermaid-cli-x86_64-pc-windows-msvc.zip` |
+
+```bash
+# macOS / Linux
+tar -xzf nsh-mermaid-cli-aarch64-apple-darwin.tar.gz
+cd nsh-mermaid-cli-aarch64-apple-darwin
+./nsh-mermaid-cli --help
+./nsh-mermaid-cli render sample.mmd -o sample.svg
+./nsh-mermaid-cli render sample.mmd -o sample.png --scale 2
+```
+
+```powershell
+# Windows (PowerShell)
+Expand-Archive nsh-mermaid-cli-x86_64-pc-windows-msvc.zip
+cd nsh-mermaid-cli-x86_64-pc-windows-msvc
+.\nsh-mermaid-cli.exe --help
+.\nsh-mermaid-cli.exe render sample.mmd -o sample.svg
+```
+
+## 从源码构建
+
+```bash
+# 仅 SVG / 终端 / JSON
+cargo build --release --no-default-features --features "fast,cli" --bin nsh-mermaid-cli
+
+# 包含 PNG 导出（render -o *.png）
+cargo build --release --no-default-features --features "fast,cli,png" --bin nsh-mermaid-cli
+```
+
+## 文件与管道模式（`render`）
+
+```bash
+nsh-mermaid-cli --help
+nsh-mermaid-cli render --help
+
+# SVG / PNG 输出（根据扩展名自动推断格式）
+nsh-mermaid-cli render diagram.mmd -o diagram.svg
+nsh-mermaid-cli render diagram.mmd -o dark.png --theme tokyo-night --transparent --scale 2
+nsh-mermaid-cli render diagram.mmd -o cjk.png --font-file /path/NotoSansCJKsc-Regular.otf
+
+# 管道：stdin 进、stdout 出
+nsh-mermaid-cli render - --format svg < diagram.mmd > out.svg
+
+# 终端渲染（重定向时默认无 ANSI；--color auto 按终端能力自动选择）
+nsh-mermaid-cli render diagram.mmd --format unicode
+nsh-mermaid-cli render diagram.mmd --format unicode --color auto
+
+# 双色 Mono、VS Code / Shiki 主题、Web CSS 变量换肤与 XY Chart 悬停气泡
+nsh-mermaid-cli render chart.mmd --format svg --bg '#0a1628' --fg '#60a5fa'
+nsh-mermaid-cli render chart.mmd --format svg --shiki-theme ./tokyo-night.json
+nsh-mermaid-cli render chart.mmd --format svg --theme tokyo-night --css-vars
+nsh-mermaid-cli render chart.mmd --format svg --interactive
+```
+
+### 参数与退出码约束
+
+- **不覆盖已有文件**：目标路径已存在时报错退出，需先删除或更换路径。
+- **格式校验**：`--format` 与 `-o` 扩展名冲突会报错；`--scale` / `--font-file` 仅限 PNG（对 SVG 传 `--scale` 也会报错）；`--color` 仅限终端输出；PNG 字体栈全部未命中时在 `stderr` 提示。
+- **Web 选项校验**：`--interactive` 与 `--css-vars` 仅限 SVG；`--css-vars` 需要带色板的主题（`--theme`、`--bg`/`--fg` 或 `--shiki-theme`）；`--shiki-theme` 与 `--theme` 互斥。
+- **退出码**：`0` 成功、`1` 渲染或 I/O 失败、`2` 用法错误（未知主题与未知参数在读 stdin 前即失败）。
+
+## JSON 单次模式与 NDJSON Worker 模式
+
+单次模式（stdin 输入单个 JSON 对象）：
+
+```bash
+echo '{"code":"flowchart LR\nA-->B","theme":"tokyo-night","transparent":true}' \
+  | nsh-mermaid-cli
+```
+
+常驻 Worker 模式（逐行收发 NDJSON，内置 panic 隔离与进程内共享 LRU 缓存）：
+
+```bash
+nsh-mermaid-cli --worker
+```
+
+成功响应示例：
+
+```json
+{"ok":true,"dataUri":"data:image/svg+xml;base64,...","width":182.0,"height":74.0}
+```
+
+### `strict` 诊断模式
+
+- 请求传入 `"strict": true` 时，配置错误会显式失败：拼错主题返回 `errorCode: "unknown_theme"`，超时或取消返回 `errorCode: "render_cancelled"`，源码/产物超限或解析失败会返回稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。
+- 默认宽松模式下，无法反序列化（如缺少 `code` 或 JSON 损坏）返回 `ok: false` 与 `errorCode: "invalid_json"`；Worker 单行协议上限为 8 MiB，超长行返回 `request_too_large` 并继续处理下一行。

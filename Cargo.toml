@@ -1,6 +1,6 @@
 [package]
 name = "nsh-mermaid"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 # The crate code needs 1.88; the dependencies lift it: `merman 0.12` needs 1.95 for the
 # headless engine, and the `nsh` feature's `nsh-core 0.9` needs 1.97. Cargo applies

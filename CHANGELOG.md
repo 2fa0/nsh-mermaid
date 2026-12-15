@@ -1,6 +1,23 @@
 # 变更记录
 
-语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。
+语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。
+
+## 0.6.0 — 2026-12-15
+
+### 新增
+
+- **全局共享渲染调度器（`RenderScheduler`）**：`MermaidView` 的未命中渲染改由有界共享调度器（默认并发 2、队列上限 128）管理，排队期间不再占用 `nsh_core::blocking` 线程；支持同源码同选项的在途请求合并（in-flight deduplication）与订阅者计数取消（最后一个订阅者离开时才取消底层 `OperationControl`），且渲染超时预算从 Worker 实际开始执行时起算，不再在队列等待期间提前耗尽。
+- **交互式阅读器 `<MermaidViewer>`**：在保持 `<MermaidDiagram>` 完全兼容的基础上，新增开箱即用的 TSX 交互封装，内置图表/源码切换、缩放（`-` / `100%` / `+`）、全屏 `<Dialog>`、一键复制源码（`Clipboard.writeText`）、按需导出 SVG / PNG，以及基于 `onError.kind` 的恢复操作栏（`Retry`、`Render anyway`、`View source`、`Copy source`）。
+- **`TextView` Markdown 适配器**：新增 `createMermaidCodeBlockRenderer()` 与 `isMermaidLanguage()`，可直接接入 `nsh/base` 的 `<TextView renderCodeBlock={...} />`，自动接管 `mermaid` 代码块并保留非 Mermaid 代码块的默认渲染回退。
+- **按需导出原生桥（`MermaidBridge`）**：在 `nsh` feature 下新增 `#[module] MermaidBridge`，向 TSX 提供 `capabilities()`、`get_svg()` 与 `export_png_base64()`（对应 TSX 辅助函数 `getMermaidCapabilities`、`exportMermaidSvg`、`exportMermaidPngBase64`），命中共享 LRU 缓存并避免每次渲染跨桥拷贝整段 SVG。
+- **按需绕过默认预算**：`MermaidViewProps` / `MermaidDiagramProps` 新增 `bypass_limits` / `bypassLimits`，供用户确认后对超大图表放开默认源码/SVG/超时上限。
+- **结构化错误分类**：`onError` 回调载荷新增必填字段 `kind`（`"empty" | "no_diagram" | "source_too_large" | "output_too_large" | "too_large" | "timeout" | "cancelled" | "parse" | "engine"`），宿主无需再匹配错误字符串前缀。
+
+### 变更
+
+- **破坏性变更（`RenderError`）**：源码和 SVG 超限从 `RenderError::TooLarge` 拆分为 `SourceTooLarge { bytes, limit }` 和 `OutputTooLarge { bytes, limit }`（终端画布等其他上限仍返回 `TooLarge(String)`）；超时与主动取消分别返回 `RenderError::Timeout` 和 `RenderError::Cancelled`，不再包装在 `RenderError::Engine` 中。穷尽匹配 `RenderError` 的调用方需要补齐新变体。
+- **破坏性变更（`MermaidViewProps`）**：字段数从 33 个扩到 34 个，新增 `bypass_limits: Prop<bool>`（默认 `false`）。使用 `mermaid_view()` builder 的代码无需改动；逐字段构造结构体字面量的调用方需补 `..Default::default()`。
+- **Demo 升级**：`examples/demo` 接入 `<MermaidViewer>` 与 `TextView` Markdown 渲染示例，并在 `examples/demo/nsh.json` 中启用 `clipboard` 能力。
 
 ## 0.5.0 — 2026-12-15
 
