@@ -46,24 +46,76 @@ export interface ShikiThemeLike {
 }
 
 /**
+ * TextMate scopes of one rule, split the way the Rust parser splits them: a `scope` string may
+ * hold a comma-separated selector list, not just one selector.
+ */
+function ruleScopes(rule: { scope?: string | string[] }): string[] {
+  const raw = rule.scope;
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : [raw];
+  return items
+    .flatMap((item) => item.split(","))
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/** Whether `child` is `parent` or sits below it (`parent.foo`). */
+function isDottedChild(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(`${parent}.`);
+}
+
+/**
+ * Foreground of the rule matching `scope`, mirroring `ShikiTheme::token_color` in Rust.
+ *
+ * An exact scope wins; otherwise the first rule whose scope is a dotted parent in either
+ * direction is used. Rules without a foreground only set a font style and are skipped. Keeping
+ * this identical to the Rust side is what makes the same theme render the same colors through
+ * either entry point.
+ */
+function tokenColor(theme: ShikiThemeLike, scope: string): string | undefined {
+  const rules = (theme.tokenColors ?? []).filter((rule) => rule.settings?.foreground);
+  const scopes = rules.map(ruleScopes);
+  const exact = rules.find((_, index) => scopes[index].includes(scope));
+  if (exact) return exact.settings?.foreground;
+  const related = rules.find((_, index) =>
+    scopes[index].some(
+      (ruleScope) => isDottedChild(ruleScope, scope) || isDottedChild(scope, ruleScope)
+    )
+  );
+  return related?.settings?.foreground;
+}
+
+// Match Rust's is_dark_hex for themes that omit the editor polarity.
+function isDarkBackground(background: string | undefined): boolean {
+  const hex = background?.trim().replace(/^#/, "");
+  if (!hex || !/^(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) return false;
+  const rgb = parseInt(hex.length === 3 ? hex.replace(/./g, "$&$&") : hex, 16);
+  const r = rgb >> 16;
+  const g = (rgb >> 8) & 255;
+  const b = rgb & 255;
+  // Rust rounds each f32 operation. At the threshold (e.g. #4baf19)
+  // evaluating in JS double precision can select the opposite foreground.
+  const f = Math.fround;
+  const redGreen = f(f(f(0.299) * r) + f(f(0.587) * g));
+  return f(redGreen + f(f(0.114) * b)) < 128;
+}
+
+/**
  * Extract `DiagramColors` from any VS Code / Shiki theme object,
  * matching `beautiful-mermaid`'s `fromShikiTheme()`.
  */
 export function fromShikiTheme(theme: ShikiThemeLike): DiagramColors {
   const c = theme.colors ?? {};
-  const dark = theme.type === "dark";
-
-  const tokenColor = (scope: string): string | undefined =>
-    theme.tokenColors?.find((t) =>
-      Array.isArray(t.scope) ? t.scope.includes(scope) : t.scope === scope
-    )?.settings?.foreground;
+  const dark = typeof theme.type === "string"
+    ? theme.type.toLowerCase() === "dark"
+    : isDarkBackground(c["editor.background"]);
 
   return {
     bg: c["editor.background"] ?? (dark ? "#1e1e1e" : "#ffffff"),
     fg: c["editor.foreground"] ?? (dark ? "#d4d4d4" : "#333333"),
     line: c["editorLineNumber.foreground"] ?? undefined,
-    accent: c["focusBorder"] ?? tokenColor("keyword") ?? undefined,
-    muted: tokenColor("comment") ?? c["editorLineNumber.foreground"] ?? undefined,
+    accent: c["focusBorder"] ?? tokenColor(theme, "keyword") ?? undefined,
+    muted: tokenColor(theme, "comment") ?? c["editorLineNumber.foreground"] ?? undefined,
     surface: c["editor.selectionBackground"] ?? undefined,
     border: c["editorWidget.border"] ?? undefined,
   };
