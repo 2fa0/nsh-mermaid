@@ -71,11 +71,27 @@ export interface MermaidDiagramProps {
    */
   streamId?: string;
   /**
+   * Revision of the current text, bumped every time you write `code` for this block.
+   *
+   * Two messages can hold the exact same diagram, and a string cannot say which message it
+   * belongs to. With a revision, a new block whose revision differs renders at once, while a
+   * block that arrives with the previous revision waits for its own text.
+   */
+  streamVersion?: number;
+  /**
    * Quiet period in milliseconds before a change is committed while `streaming`
-   * (default: `150`). `0` commits every change; continuous input still commits at least
-   * every 600 ms.
+   * (default: `150`). `0` commits every change.
+   *
+   * The commit cap is the larger of 600 ms and this value, so the quiet period is never
+   * scheduled past its own window: `debounceMs={1000}` on a fence that changes every 50 ms
+   * commits about once per second, not once per 600 ms.
    */
   debounceMs?: number;
+  /**
+   * Draw a caption with the number of committed renders, the current view state (diagram,
+   * placeholder or error) and the time since the first commit. Measurement aid; off by default.
+   */
+  showStreamStats?: boolean;
   /** Accessible label for screen readers. */
   label?: string;
   class?: string;
@@ -118,7 +134,9 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
       maxHeight={props.maxHeight}
       streaming={props.streaming}
       streamId={props.streamId}
+      streamVersion={props.streamVersion}
       debounceMs={props.debounceMs}
+      showStreamStats={props.showStreamStats}
       label={props.label}
     />
   );

@@ -6,8 +6,48 @@ use crate::debounce::{Coalescer, DEFAULT_QUIET_MS, DebouncePolicy, Due};
 use crate::engine::render_mermaid;
 use crate::layout::{DisplayBounds, display_size};
 use crate::options::{RenderOptionOverrides, RenderOptions};
-use crate::stream::{ViewContent, ViewState};
+use crate::stream::{Commit, ViewContent, ViewState};
 use crate::theme::MermaidTheme;
+
+/// What the effect saw last: the host's revision when it passes one, the text otherwise.
+///
+/// The two live together because a revision alone cannot tell whether the text it names has
+/// arrived, and the text alone cannot tell two blocks with the same diagram apart.
+#[derive(Debug, Clone, PartialEq)]
+struct SeenText {
+    version: Option<u64>,
+    code: String,
+}
+
+/// Turns a prop update into a commit, deciding whether the text is new for its block.
+///
+/// With a host-supplied revision the answer is exact: two messages that happen to hold the
+/// same diagram carry different revisions, so the second one renders immediately instead of
+/// waiting for a text change that may never come. Without a revision only the string is
+/// available, which cannot tell "a new block with this text" from "a new block whose text has
+/// not arrived"; the block stays a placeholder in that case rather than showing the previous
+/// block's diagram. [`SeenText`] records what was seen so the next update can be compared.
+fn plan_commit(code: String, version: Option<u64>, seen: &mut Option<SeenText>) -> Commit {
+    let text_changed = match seen {
+        None => true,
+        Some(seen) => match (version, seen.version) {
+            (Some(now), Some(before)) => now != before,
+            // The host started or stopped passing a revision mid-stream: treat the text as new
+            // rather than leaving the view waiting for a change that already happened.
+            (Some(_), None) | (None, Some(_)) => true,
+            (None, None) => code != seen.code,
+        },
+    };
+    *seen = Some(SeenText {
+        version,
+        code: code.clone(),
+    });
+    if text_changed {
+        Commit::new(code, None, false)
+    } else {
+        Commit::unchanged_text(code, None, false)
+    }
+}
 
 /// Props for [`MermaidView`], shared across Rust and TSX callers.
 ///
@@ -75,6 +115,15 @@ pub struct MermaidViewProps {
     pub max_height: Prop<Option<f32>>,
     /// Optional accessible label for screen readers.
     pub label: Prop<Option<String>>,
+    /// Revision of the current text, bumped by the host every time it writes `code` for this
+    /// block.
+    ///
+    /// Two blocks can hold identical text (the same diagram in two messages), and a string is
+    /// no evidence of which block it belongs to. Passing a revision makes the contract exact:
+    /// a new block whose revision differs owns the text and renders at once, while a block that
+    /// arrives with the previous revision waits for its own text. Hosts that leave it unset are
+    /// compared by string, which cannot tell those two cases apart.
+    pub stream_version: Prop<Option<u64>>,
     /// Treat `code` as still being generated: a source that does not parse keeps the last
     /// valid diagram instead of replacing it with an error. Default: `false`.
     #[prop(default = false)]
@@ -83,8 +132,17 @@ pub struct MermaidViewProps {
     /// component reused for another block never shows the previous block's diagram.
     pub stream_id: Prop<Option<String>>,
     /// Quiet period in milliseconds before a change is committed while `streaming` (default:
-    /// 150). `0` commits every change. Continuous input still commits at least every 600 ms.
+    /// 150). `0` commits every change.
+    ///
+    /// The commit cap is the larger of 600 ms and this value, so a quiet period is never
+    /// scheduled past its own window: `debounce_ms = 1000` on a fence that changes every 50 ms
+    /// commits about once per second, not once per 600 ms.
     pub debounce_ms: Prop<Option<u32>>,
+    /// Draw a caption with the number of committed renders, what the view is currently showing
+    /// and the time since the first commit. Measurement aid for hosts tuning `debounce_ms`;
+    /// off by default.
+    #[prop(default = false)]
+    pub show_stream_stats: Prop<bool>,
 }
 
 /// Native Mermaid diagram view rendered headlessly via Merman + NSH's built-in `resvg` `<Image>`.
@@ -94,18 +152,45 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
     // two blocks that render the same source must not guess each other's state.
     let state = stored(ViewState::default());
 
+    // One value carries the text, the block and the generation flag: a render never pairs one
+    // block's text with another block's identity.
+    let committed = signal(Commit::new(
+        props.code.get(),
+        props.stream_id.get(),
+        props.streaming.get(),
+    ));
     // Coalescing keeps its own copy of the newest text, so the timer commits what arrived
     // last, not what was current when it was scheduled.
-    let committed = signal(props.code.get());
     let latest = stored(props.code.get());
     let coalescer = stored(Coalescer::new(DebouncePolicy::default()));
     let pending_timer = stored(None::<Spawned<()>>);
     let bound_block = stored(props.stream_id.get());
+    // `show_stream_stats` counts commits in plain state and mirrors them into a signal, so
+    // reading the counter never subscribes the effect that writes it.
+    let commit_stats = stored((0u32, 0u64));
+    let stats_text = signal((0u32, 0u64));
+    let first_commit = stored(None::<Instant>);
+
+    // What the effect saw last: the host's revision when it passes one, the text otherwise.
+    // A block change that arrives without new text is a half-applied switch, and the old text
+    // must not be filed under the new block.
+    let seen_text = stored(None::<SeenText>);
+    // Whether the previous effect run was already streaming: the stats describe one run of
+    // generation, so starting another one starts a new count.
+    let was_streaming = stored(props.streaming.get());
+
+    let commit_now = move |commit: Commit| {
+        committed.set(commit);
+        let elapsed_ms = first_commit
+            .with(|first| first.get_or_insert_with(Instant::now).elapsed().as_millis() as u64);
+        commit_stats.with(|stats| *stats = (stats.0 + 1, elapsed_ms));
+        stats_text.set(commit_stats.get());
+    };
 
     let rendered = computed(move || {
-        let source = committed.get();
-        let stream_id = props.stream_id.get();
-        let streaming = props.streaming.get();
+        let commit = committed.get();
+        let source = commit.code.as_str();
+        let streaming = commit.streaming;
         let requested = MermaidTheme::from_str_lossy(&props.theme.get());
         let theme = if requested == MermaidTheme::Auto {
             let is_dark = dark();
@@ -138,8 +223,8 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                 border_radius: props.border_radius.get(),
                 font_size: props.font_size.get(),
             });
-        let result = render_mermaid(&source, &options);
-        state.with(|state| state.content(stream_id.as_deref(), streaming, result))
+        let result = render_mermaid(source, &options);
+        state.with(|state| state.content(&commit, result))
     });
 
     // While streaming, bursts of `code` changes collapse into one render. Everything the
@@ -151,21 +236,9 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         let stream_id = props.stream_id.get();
         let quiet_ms = props.debounce_ms.get().unwrap_or(DEFAULT_QUIET_MS);
 
+        let version = props.stream_version.get();
+        let commit = seen_text.with(|seen| plan_commit(code.clone(), version, seen));
         latest.with(|latest| *latest = code.clone());
-
-        // Another block: drop the previous block's pending work and show its text now.
-        let block_changed = bound_block.with(|bound| bound.as_deref() != stream_id.as_deref());
-        if block_changed {
-            bound_block.with(|bound| *bound = stream_id.clone());
-            pending_timer.with(|timer| {
-                if let Some(timer) = timer.take() {
-                    timer.cancel();
-                }
-            });
-            coalescer.with(Coalescer::reset);
-            committed.set(code);
-            return;
-        }
 
         pending_timer.with(|timer| {
             if let Some(timer) = timer.take() {
@@ -173,9 +246,23 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
             }
         });
 
-        if !streaming || quiet_ms == 0 {
+        // Another block drops the previous block's pending work; generation ending commits the
+        // pending text at once, so the final source is shown without waiting for a quiet period.
+        let block_changed = bound_block.with(|bound| bound.as_deref() != stream_id.as_deref());
+        let started = streaming && !was_streaming.with(|was| *was);
+        was_streaming.with(|was| *was = streaming);
+        if block_changed {
+            bound_block.with(|bound| *bound = stream_id.clone());
+        }
+        if block_changed || started {
+            // The stats describe one block and one run of generation.
+            commit_stats.with(|stats| *stats = (0, 0));
+            first_commit.with(|first| *first = None);
+            stats_text.set((0, 0));
+        }
+        if block_changed || !streaming || quiet_ms == 0 {
             coalescer.with(Coalescer::reset);
-            committed.set(code);
+            commit_now(commit.with_block(stream_id, streaming));
             return;
         }
 
@@ -185,48 +272,209 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
             coalescer.on_input(Instant::now())
         });
         match due {
-            Due::Now => committed.set(code),
+            Due::Now => commit_now(commit.with_block(stream_id, streaming)),
             Due::After(delay) => {
+                // `stream_id` and `streaming` are captured as scheduled: any change to them
+                // re-runs this effect and cancels the timer, and an unmount cancels the task
+                // with its owner, so a late commit can neither write nor show a stale block.
                 let timer = set_timeout(delay, move || {
                     pending_timer.with(|timer| {
                         timer.take();
                     });
                     coalescer.with(Coalescer::on_fire);
-                    committed.set(latest.with(|latest| latest.clone()));
+                    // The timer only survives while the block, the flag and the text stay put,
+                    // so the revision this commit was scheduled for still holds; only the text
+                    // may have grown, which the `latest` copy has.
+                    commit_now(latest.with(|latest| {
+                        commit
+                            .clone()
+                            .with_text(latest.clone())
+                            .with_block(stream_id, streaming)
+                    }));
                 });
                 pending_timer.with(|slot| *slot = Some(timer));
             }
         }
     });
 
-    view().child(dynamic(move || match rendered.get() {
-        ViewContent::Diagram(diagram) => {
-            let bounds = DisplayBounds {
-                fit_contain: props.fit.get().as_deref() == Some("contain"),
-                width: props.width.get(),
-                height: props.height.get(),
-                max_width: props.max_width.get(),
-                max_height: props.max_height.get(),
-            };
-            // Sizing never invalidates a diagram that rendered: fall back to its own size.
-            let (w, h) = display_size(diagram.width, diagram.height, &bounds)
-                .unwrap_or((diagram.width, diagram.height));
-            let label = props
-                .label
-                .get()
-                .unwrap_or_else(|| "Mermaid diagram".to_string());
+    view()
+        .child(dynamic(move || match rendered.get() {
+            ViewContent::Diagram(diagram) => {
+                let bounds = DisplayBounds {
+                    fit_contain: props.fit.get().as_deref() == Some("contain"),
+                    width: props.width.get(),
+                    height: props.height.get(),
+                    max_width: props.max_width.get(),
+                    max_height: props.max_height.get(),
+                };
+                // Sizing never invalidates a diagram that rendered: fall back to its own size.
+                let (w, h) = display_size(diagram.width, diagram.height, &bounds)
+                    .unwrap_or((diagram.width, diagram.height));
+                let label = props
+                    .label
+                    .get()
+                    .unwrap_or_else(|| "Mermaid diagram".to_string());
 
-            image(diagram.data_uri)
-                .w(px(w))
-                .h(px(h))
-                .label(label)
+                image(diagram.data_uri)
+                    .w(px(w))
+                    .h(px(h))
+                    .label(label)
+                    .into_element()
+            }
+            ViewContent::Placeholder => view().p_3().into_element(),
+            ViewContent::Error(err) => view()
+                .p_3()
+                .rounded_md()
+                .child(text(format!("Mermaid render error: {err}")))
+                .into_element(),
+        }))
+        .child(dynamic(move || {
+            if !props.show_stream_stats.get() {
+                return view().into_element();
+            }
+            let (commits, elapsed_ms) = stats_text.get();
+            // What the view is showing right now, so a headless check can tell a diagram from
+            // a placeholder without reading pixels.
+            let state = match rendered.get() {
+                ViewContent::Diagram(_) => "diagram",
+                ViewContent::Placeholder => "placeholder",
+                ViewContent::Error(_) => "error",
+            };
+            view()
+                .p_1()
+                .child(text(format!(
+                    "stream: {commits} commits · {state} · last {elapsed_ms} ms after the first"
+                )))
                 .into_element()
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::RenderedDiagram;
+    use crate::stream::{ViewContent, ViewState};
+
+    fn diagram(width: f32) -> RenderedDiagram {
+        RenderedDiagram {
+            svg: format!("<svg width=\"{width}\"/>"),
+            data_uri: format!("data:image/svg+xml;base64,{width}"),
+            width,
+            height: width / 2.0,
         }
-        ViewContent::Placeholder => view().p_3().into_element(),
-        ViewContent::Error(err) => view()
-            .p_3()
-            .rounded_md()
-            .child(text(format!("Mermaid render error: {err}")))
-            .into_element(),
-    }))
+    }
+
+    /// One prop update, the way the effect sees it.
+    fn update(
+        code: &str,
+        stream_id: &str,
+        version: Option<u64>,
+        streaming: bool,
+        seen: &mut Option<SeenText>,
+    ) -> Commit {
+        plan_commit(code.to_string(), version, seen)
+            .with_block(Some(stream_id.to_string()), streaming)
+    }
+
+    /// §01 of the audit: two finished messages holding the exact same diagram. With a revision
+    /// the second block renders on its first commit instead of waiting for a change.
+    #[test]
+    fn a_new_block_with_identical_text_renders_when_the_host_versions_text() {
+        let text = "flowchart LR\n  A --> B";
+        let mut seen = None;
+        let mut state = ViewState::default();
+
+        let a = update(text, "A", Some(1), false, &mut seen);
+        assert_eq!(
+            state.content(&a, Ok(diagram(1.0))),
+            ViewContent::Diagram(diagram(1.0))
+        );
+
+        let b = update(text, "B", Some(2), false, &mut seen);
+        assert!(b.text_changed, "a new revision owns the text");
+        assert_eq!(
+            state.content(&b, Ok(diagram(2.0))),
+            ViewContent::Diagram(diagram(2.0)),
+            "B shows its own diagram at once, not a placeholder"
+        );
+
+        // The same while B is still generating: the diagram is there from the first commit.
+        let mut seen = None;
+        let mut state = ViewState::default();
+        state.content(
+            &update(text, "A", Some(1), true, &mut seen),
+            Ok(diagram(1.0)),
+        );
+        let b = update(text, "B", Some(2), true, &mut seen);
+        assert_eq!(
+            state.content(&b, Ok(diagram(2.0))),
+            ViewContent::Diagram(diagram(2.0))
+        );
+    }
+
+    /// Without a revision the string is all there is: a switch with unchanged text waits, which
+    /// is the safe half of the trade-off and what the docs promise for hosts that pass none.
+    #[test]
+    fn without_a_revision_a_switch_with_unchanged_text_waits_for_its_text() {
+        let text = "flowchart LR\n  A --> B";
+        let mut seen = None;
+        let mut state = ViewState::default();
+
+        state.content(&update(text, "A", None, false, &mut seen), Ok(diagram(1.0)));
+        let b = update(text, "B", None, false, &mut seen);
+        assert!(!b.text_changed);
+        assert_eq!(
+            state.content(&b, Ok(diagram(2.0))),
+            ViewContent::Placeholder
+        );
+        assert!(state.is_awaiting_text());
+
+        // B's own text (a different source) ends the wait.
+        let b = update("flowchart LR\n  B --> C", "B", None, false, &mut seen);
+        assert!(b.text_changed);
+        assert_eq!(
+            state.content(&b, Ok(diagram(3.0))),
+            ViewContent::Diagram(diagram(3.0))
+        );
+    }
+
+    /// A theme change while the view waits for B's text must not let A's diagram in.
+    #[test]
+    fn a_render_during_the_wait_does_not_fill_the_new_block() {
+        let text = "flowchart LR\n  A --> B";
+        let mut seen = None;
+        let mut state = ViewState::default();
+        state.content(
+            &update(text, "A", Some(1), true, &mut seen),
+            Ok(diagram(1.0)),
+        );
+
+        // B arrives with A's revision: the text is not B's.
+        let b = update(text, "B", Some(1), true, &mut seen);
+        assert_eq!(
+            state.content(&b, Ok(diagram(1.0))),
+            ViewContent::Placeholder
+        );
+        // A theme change re-renders the same commit (same revision, no new text).
+        assert_eq!(
+            state.content(&b, Ok(diagram(1.0))),
+            ViewContent::Placeholder
+        );
+        assert_eq!(state.last_ok(), None);
+    }
+
+    #[test]
+    fn a_first_commit_is_always_new_text() {
+        let mut seen = None;
+        assert!(plan_commit("flowchart LR\nA-->B".into(), None, &mut seen).text_changed);
+        // A host that starts passing revisions mid-stream: the text is taken as new once.
+        let mut seen = Some(SeenText {
+            version: None,
+            code: "flowchart LR\nA-->B".into(),
+        });
+        assert!(plan_commit("flowchart LR\nA-->B".into(), Some(1), &mut seen).text_changed);
+        // Then revisions decide.
+        assert!(!plan_commit("flowchart LR\nA-->B".into(), Some(1), &mut seen).text_changed);
+        assert!(plan_commit("flowchart LR\nA-->B".into(), Some(2), &mut seen).text_changed);
+    }
 }

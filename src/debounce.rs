@@ -16,6 +16,10 @@ pub const DEFAULT_QUIET_MS: u32 = 150;
 pub const DEFAULT_MAX_WAIT_MS: u32 = 600;
 
 /// Quiet period and hard cap for coalescing.
+///
+/// The cap is raised to the quiet period when it is shorter, so the two settings cannot
+/// contradict each other: `quiet = 1000 ms` commits at most once per second while input keeps
+/// arriving, not once per 600 ms. The component documents this rule next to `debounceMs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DebouncePolicy {
     quiet: Duration,

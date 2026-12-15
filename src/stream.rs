@@ -8,6 +8,67 @@
 use crate::engine::RenderedDiagram;
 use crate::error::RenderError;
 
+/// One render request as a host commits it: the text to render, the block it belongs to, and
+/// whether that block is still being generated.
+///
+/// The three values travel together on purpose. Reading them from separate signals lets a
+/// block switch pair one block's text with another's identity for a single render, which
+/// would file the first block's diagram under the second. A commit is always built from one
+/// set of values and applied as a whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    /// The source text to render.
+    pub code: String,
+    /// Identity of the code block, when the host tracks one.
+    pub stream_id: Option<String>,
+    /// `true` while the source is still being generated.
+    pub streaming: bool,
+    /// Whether `code` changed since the previous commit, or the host supplied new text along
+    /// with this block. `false` means the host switched the block identity first and has not
+    /// written the new block's text yet: the text still belongs to the previous block, so a
+    /// success must not be filed under the new one.
+    pub text_changed: bool,
+}
+
+impl Commit {
+    /// A commit of `code` for `stream_id`, while `streaming`, with the text refreshed.
+    pub fn new(code: impl Into<String>, stream_id: Option<String>, streaming: bool) -> Self {
+        Self {
+            code: code.into(),
+            stream_id,
+            streaming,
+            text_changed: true,
+        }
+    }
+
+    /// The same text (and whether it is new) for the block it turned out to belong to.
+    pub fn with_block(mut self, stream_id: Option<String>, streaming: bool) -> Self {
+        self.stream_id = stream_id;
+        self.streaming = streaming;
+        self
+    }
+
+    /// The newest text, keeping the block identity and whether the text is new.
+    pub fn with_text(mut self, code: impl Into<String>) -> Self {
+        self.code = code.into();
+        self
+    }
+
+    /// A commit for a block the host just switched to, before it wrote that block's text.
+    pub fn unchanged_text(
+        code: impl Into<String>,
+        stream_id: Option<String>,
+        streaming: bool,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            stream_id,
+            streaming,
+            text_changed: false,
+        }
+    }
+}
+
 /// What a view should draw for one render attempt.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ViewContent {
@@ -24,6 +85,10 @@ pub enum ViewContent {
 pub struct ViewState {
     stream_id: Option<String>,
     last_ok: Option<RenderedDiagram>,
+    /// A block arrived before its own text did. While set, nothing is drawn or retained: the
+    /// text on hand still belongs to the previous block, and re-rendering it (a theme change,
+    /// say) must not file it under the new one either.
+    awaiting_text: bool,
 }
 
 impl ViewState {
@@ -32,6 +97,7 @@ impl ViewState {
         Self {
             stream_id,
             last_ok: None,
+            awaiting_text: false,
         }
     }
 
@@ -45,21 +111,36 @@ impl ViewState {
         self.last_ok.as_ref()
     }
 
+    /// Whether the current block's own text has not arrived yet.
+    pub fn is_awaiting_text(&self) -> bool {
+        self.awaiting_text
+    }
+
     /// Records one render attempt and returns what to draw.
     ///
-    /// `stream_id` identifies the code block; a new id drops the retained diagram first, so a
-    /// reused component never shows the previous block's diagram. Outside streaming mode a
+    /// The commit's `stream_id` identifies the code block; a new id drops the retained
+    /// diagram first, so a reused component never shows the previous block's diagram. A new
+    /// block whose text was not refreshed (see [`Commit::unchanged_text`]) shows nothing — on
+    /// this call and on every later one — until its own text arrives. Outside streaming mode a
     /// failed render is returned as [`ViewContent::Error`] but keeps the retained diagram for a
     /// later streaming attempt.
     pub fn content(
         &mut self,
-        stream_id: Option<&str>,
-        streaming: bool,
+        commit: &Commit,
         result: Result<RenderedDiagram, RenderError>,
     ) -> ViewContent {
-        if self.stream_id.as_deref() != stream_id {
-            self.stream_id = stream_id.map(str::to_owned);
+        let block_changed = self.stream_id.as_deref() != commit.stream_id.as_deref();
+        if block_changed {
+            self.stream_id = commit.stream_id.clone();
             self.last_ok = None;
+            // The host switched blocks before writing the new text: whatever parses here was
+            // written for the previous block, so wait for text that belongs to this one.
+            self.awaiting_text = !commit.text_changed;
+        } else if commit.text_changed {
+            self.awaiting_text = false;
+        }
+        if self.awaiting_text {
+            return ViewContent::Placeholder;
         }
 
         match result {
@@ -67,7 +148,7 @@ impl ViewState {
                 self.last_ok = Some(diagram.clone());
                 ViewContent::Diagram(diagram)
             }
-            Err(err) if !streaming => ViewContent::Error(err),
+            Err(err) if !commit.streaming => ViewContent::Error(err),
             Err(_) => match self.last_ok.clone() {
                 Some(diagram) => ViewContent::Diagram(diagram),
                 None => ViewContent::Placeholder,
@@ -89,6 +170,10 @@ mod tests {
         }
     }
 
+    fn commit(code: &str, stream_id: Option<&str>, streaming: bool) -> Commit {
+        Commit::new(code, stream_id.map(str::to_owned), streaming)
+    }
+
     fn render(width: f32) -> Result<RenderedDiagram, RenderError> {
         Ok(diagram(width))
     }
@@ -101,45 +186,94 @@ mod tests {
     #[test]
     fn streaming_keeps_the_last_valid_diagram_until_generation_ends() {
         let mut state = ViewState::new(Some("A".into()));
+        let a = |streaming| commit("flowchart LR\nA-->B", Some("A"), streaming);
 
         assert_eq!(
-            state.content(Some("A"), true, parse_error()),
+            state.content(&a(true), parse_error()),
             ViewContent::Placeholder
         );
         assert_eq!(
-            state.content(Some("A"), true, render(2.0)),
+            state.content(&a(true), render(2.0)),
             ViewContent::Diagram(diagram(2.0))
         );
         // A half-typed source keeps the previous diagram on screen.
         assert_eq!(
-            state.content(Some("A"), true, parse_error()),
+            state.content(&a(true), parse_error()),
             ViewContent::Diagram(diagram(2.0))
         );
         assert_eq!(
-            state.content(Some("A"), false, parse_error()),
+            state.content(&a(false), parse_error()),
             ViewContent::Error(RenderError::Engine("unclosed bracket".into()))
         );
         assert_eq!(
-            state.content(Some("A"), false, render(5.0)),
+            state.content(&a(false), render(5.0)),
             ViewContent::Diagram(diagram(5.0))
         );
         // A new code block starts empty: the previous block's diagram must not leak in.
         assert_eq!(
-            state.content(Some("B"), true, Err(RenderError::EmptySource)),
+            state.content(&commit("", Some("B"), true), Err(RenderError::EmptySource)),
             ViewContent::Placeholder
         );
         assert_eq!(state.last_ok(), None);
+    }
+
+    /// §04 of the review: the text and the block identity are committed as one value, and a
+    /// switch that arrives before the new text draws nothing.
+    #[test]
+    fn a_block_switch_drops_the_previous_diagram_before_anything_is_drawn() {
+        let mut state = ViewState::new(Some("A".into()));
+        state.content(&commit("flowchart LR\nA-->B", Some("A"), true), render(6.0));
+
+        // The first commit for B carries B's own half-written text, never A's.
+        let swap = commit("sequenceDiagram\n  App->>Ext", Some("B"), true);
+        assert_eq!(
+            state.content(&swap, parse_error()),
+            ViewContent::Placeholder
+        );
+        assert_eq!(state.stream_id(), Some("B"));
+        assert_eq!(state.last_ok(), None, "A's diagram leaves with A");
+
+        // A host that writes the new id before the new text commits A's text with B's id;
+        // that success belongs to A and must not be filed under B.
+        let mut state = ViewState::new(Some("A".into()));
+        state.content(&commit("flowchart LR\nA-->B", Some("A"), true), render(7.0));
+        let stale = Commit::unchanged_text("flowchart LR\nA-->B", Some("B".into()), true);
+        assert_eq!(state.content(&stale, render(7.0)), ViewContent::Placeholder);
+        assert_eq!(state.last_ok(), None);
+        assert!(state.is_awaiting_text());
+
+        // §02 of the audit: a second render of the same commit (a theme change, a resize) must
+        // not slip the old text in through the "block already switched" door.
+        assert_eq!(state.content(&stale, render(7.0)), ViewContent::Placeholder);
+        assert_eq!(state.last_ok(), None);
+
+        // B's own text ends the wait: invalid, valid, invalid keeps B's diagram.
+        let b_invalid = Commit::new("sequenceDiagram\n  A->>", Some("B".into()), true);
+        assert_eq!(
+            state.content(&b_invalid, parse_error()),
+            ViewContent::Placeholder
+        );
+        assert!(!state.is_awaiting_text());
+        let b_valid = Commit::new("sequenceDiagram\n  A->>B: hi", Some("B".into()), true);
+        assert_eq!(
+            state.content(&b_valid, render(8.0)),
+            ViewContent::Diagram(diagram(8.0))
+        );
+        assert_eq!(
+            state.content(&b_invalid, parse_error()),
+            ViewContent::Diagram(diagram(8.0))
+        );
     }
 
     #[test]
     fn a_host_without_block_ids_keeps_its_own_last_diagram() {
         let mut state = ViewState::default();
         assert_eq!(
-            state.content(None, true, render(1.0)),
+            state.content(&commit("A-->B", None, true), render(1.0)),
             ViewContent::Diagram(diagram(1.0))
         );
         assert_eq!(
-            state.content(None, true, parse_error()),
+            state.content(&commit("A-->B[", None, true), parse_error()),
             ViewContent::Diagram(diagram(1.0))
         );
     }
@@ -149,9 +283,9 @@ mod tests {
         // A theme change re-renders the same source; if it fails while streaming the last
         // valid diagram stays, which is what step 3 of the acceptance script checks.
         let mut state = ViewState::new(Some("A".into()));
-        state.content(Some("A"), true, render(3.0));
+        state.content(&commit("A-->B", Some("A"), true), render(3.0));
         assert_eq!(
-            state.content(Some("A"), true, parse_error()),
+            state.content(&commit("A-->B[", Some("A"), true), parse_error()),
             ViewContent::Diagram(diagram(3.0))
         );
     }
@@ -159,14 +293,14 @@ mod tests {
     #[test]
     fn a_late_failure_after_success_outside_streaming_reports_the_error() {
         let mut state = ViewState::new(Some("A".into()));
-        state.content(Some("A"), false, render(4.0));
+        state.content(&commit("A-->B", Some("A"), false), render(4.0));
         assert_eq!(
-            state.content(Some("A"), false, Err(RenderError::EmptySource)),
+            state.content(&commit("", Some("A"), false), Err(RenderError::EmptySource)),
             ViewContent::Error(RenderError::EmptySource)
         );
         // The retained diagram survives, so pressing "generate" again shows it while streaming.
         assert_eq!(
-            state.content(Some("A"), true, parse_error()),
+            state.content(&commit("A-->", Some("A"), true), parse_error()),
             ViewContent::Diagram(diagram(4.0))
         );
     }
