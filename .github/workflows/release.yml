@@ -96,6 +96,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/nsh-mermaid-cli" "$STAGE/"
           if [[ "${{ matrix.os }}" == macos-* ]]; then
             strip "$STAGE/nsh-mermaid-cli" || true
+            codesign --force --sign - "$STAGE/nsh-mermaid-cli" || true
           elif [[ "${{ matrix.cross_linux_arm64 }}" == "true" ]]; then
             aarch64-linux-gnu-strip "$STAGE/nsh-mermaid-cli" || true
           else

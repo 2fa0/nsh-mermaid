@@ -53,3 +53,14 @@ png = "0.18"
 # path (placeholder, background commit, stale-result drop) runs for real.
 nsh-testing = { version = "0.9", default-features = false }
 nsh-engine = "0.9"
+
+[profile.release]
+# Optimize for binary size: `merman` and stdlib generics otherwise bloat the CLI to ~33 MB.
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+# Keep default `panic = "unwind"` because `--worker` (`protocol.rs`) and `render_task.rs` use
+# `catch_unwind` to turn renderer panics into structured errors instead of killing the process.
+# Setting `panic = "abort"` saves another ~3.8 MiB if the host auto-respawns the worker on exit.
+
