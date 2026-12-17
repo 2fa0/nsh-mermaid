@@ -22,7 +22,7 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -309,11 +309,11 @@ struct SchedulerState {
     queue: VecDeque<Arc<InFlightJob>>,
     active: Vec<Arc<InFlightJob>>,
     workers_started: usize,
+    workers: Vec<std::thread::JoinHandle<()>>,
+    shutdown: bool,
 }
 
-/// Bounded background render scheduler with in-flight deduplication and subscriber-tracked
-/// cancellation.
-pub struct RenderScheduler {
+struct SchedulerInner {
     max_workers: usize,
     max_queued: usize,
     max_queue_wait: Duration,
@@ -322,22 +322,64 @@ pub struct RenderScheduler {
     fail_spawn: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     panic_render: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    live_workers: std::sync::atomic::AtomicUsize,
     wake_worker: Condvar,
+}
+
+/// Bounded background render scheduler with in-flight deduplication and subscriber-tracked
+/// cancellation.
+///
+/// Dropping a non-global [`RenderScheduler`] signals its worker threads to stop, cancels any
+/// queued or in-flight work, and joins the worker threads cleanly.
+pub struct RenderScheduler {
+    inner: Arc<SchedulerInner>,
+}
+
+impl Drop for RenderScheduler {
+    fn drop(&mut self) {
+        let (queued, workers) = {
+            let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.shutdown = true;
+            for job in &state.active {
+                job.control.cancel();
+            }
+            let queued: Vec<_> = state.queue.drain(..).collect();
+            for job in &queued {
+                job.control.cancel();
+            }
+            let workers = std::mem::take(&mut state.workers);
+            (queued, workers)
+        };
+        self.inner.wake_worker.notify_all();
+        for job in queued {
+            job.finish(ScheduledOutcome {
+                result: Err(RenderError::Cancelled),
+                diagnostic: None,
+            });
+        }
+        let current = std::thread::current().id();
+        for handle in workers {
+            if handle.thread().id() != current {
+                let _ = handle.join();
+            }
+        }
+    }
 }
 
 /// Awaitable handle for a scheduled render. Dropping this handle unsubscribes the caller; if
 /// no other subscriber remains, the underlying render is cancelled.
 pub struct RenderSubscription {
-    scheduler: &'static RenderScheduler,
+    scheduler: Weak<SchedulerInner>,
     job: Option<Arc<InFlightJob>>,
     slot: Arc<Mutex<SubscriberSlot>>,
     ready_outcome: Option<ScheduledOutcome>,
 }
 
 impl RenderSubscription {
-    fn immediate(scheduler: &'static RenderScheduler, outcome: ScheduledOutcome) -> Self {
+    fn immediate(outcome: ScheduledOutcome) -> Self {
         Self {
-            scheduler,
+            scheduler: Weak::new(),
             job: None,
             slot: Arc::new(Mutex::new(SubscriberSlot {
                 outcome: None,
@@ -372,178 +414,15 @@ impl Drop for RenderSubscription {
             slot.dropped = true;
             slot.waker = None;
         }
-        if let Some(job) = self.job.take() {
-            self.scheduler.release_subscriber(&job, &self.slot);
+        if let Some(job) = self.job.take()
+            && let Some(inner) = self.scheduler.upgrade()
+        {
+            inner.release_subscriber(&job, &self.slot);
         }
     }
 }
 
-impl RenderScheduler {
-    fn new(max_workers: usize, max_queued: usize) -> Self {
-        Self {
-            max_workers: max_workers.max(1),
-            max_queued: max_queued.max(1),
-            max_queue_wait: MAX_QUEUE_WAIT,
-            state: Mutex::new(SchedulerState {
-                next_id: 1,
-                queue: VecDeque::new(),
-                active: Vec::new(),
-                workers_started: 0,
-            }),
-            #[cfg(test)]
-            fail_spawn: false.into(),
-            #[cfg(test)]
-            panic_render: false.into(),
-            wake_worker: Condvar::new(),
-        }
-    }
-
-    /// Schedules a render on the background worker pool at [`RenderPriority::Normal`],
-    /// deduplicating identical in-flight requests.
-    pub fn schedule(
-        &'static self,
-        source: String,
-        options: RenderOptions,
-        streaming: bool,
-    ) -> RenderSubscription {
-        self.schedule_with_priority(source, options, streaming, RenderPriority::Normal)
-    }
-
-    /// Schedules a render with an explicit priority.
-    ///
-    /// Identical in-flight requests are still shared, whatever their priority: a job already
-    /// running for the same diagram is better than a second copy of it. When the queue is full,
-    /// a job of higher priority displaces the least important queued one instead of failing;
-    /// the displaced subscribers receive [`RenderError::QueueFull`].
-    pub fn schedule_with_priority(
-        &'static self,
-        source: String,
-        options: RenderOptions,
-        streaming: bool,
-        priority: RenderPriority,
-    ) -> RenderSubscription {
-        let hash = in_flight_hash(&source, &options);
-        let slot = Arc::new(Mutex::new(SubscriberSlot {
-            outcome: None,
-            waker: None,
-            dropped: false,
-        }));
-
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Err(err) = self.ensure_workers_locked(&mut state) {
-            return RenderSubscription::immediate(
-                self,
-                ScheduledOutcome {
-                    result: Err(RenderError::Engine(format!(
-                        "cannot start render worker: {err}"
-                    ))),
-                    diagnostic: None,
-                },
-            );
-        }
-
-        // Deduplicate against currently running or queued jobs with the exact same request
-        // (and compatible streaming diagnostic mode).
-        let existing = state
-            .active
-            .iter()
-            .chain(state.queue.iter())
-            .find(|job| {
-                job.hash == hash
-                    && job.streaming == streaming
-                    && !job.control.is_cancelled()
-                    && same_in_flight_request(&job.source, &job.options, &source, &options)
-            })
-            .cloned();
-        if let Some(existing) = existing {
-            // A more urgent subscriber must not inherit the queued job's lower tier, or an
-            // export could join a prefetch and be dropped behind the same work it should lead.
-            existing
-                .priority
-                .fetch_max(priority.index(), std::sync::atomic::Ordering::Relaxed);
-            existing
-                .subscribers
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(Arc::clone(&slot));
-            return RenderSubscription {
-                scheduler: self,
-                job: Some(existing),
-                slot,
-                ready_outcome: None,
-            };
-        }
-
-        let mut displaced = None;
-        if state.queue.len() >= self.max_queued {
-            // Make room only when this request outranks something already waiting. Only
-            // speculative work is displaceable: failing a new request is better than turning a
-            // diagram the user can see into an error because something else wanted its slot.
-            let now = Instant::now();
-            let weakest = state
-                .queue
-                .iter()
-                .enumerate()
-                .filter(|(_, job)| job.effective_priority(now) < RenderPriority::Visible)
-                .min_by_key(|(_, job)| (job.effective_priority(now), Reverse(job.queued_at)))
-                .map(|(index, job)| (index, job.effective_priority(now)));
-            match weakest {
-                Some((index, queued_priority)) if priority > queued_priority => {
-                    displaced = state.queue.remove(index);
-                }
-                _ => {
-                    return RenderSubscription::immediate(
-                        self,
-                        ScheduledOutcome {
-                            result: Err(RenderError::QueueFull {
-                                queued: state.queue.len(),
-                                limit: self.max_queued,
-                            }),
-                            diagnostic: None,
-                        },
-                    );
-                }
-            }
-        }
-
-        let id = state.next_id;
-        state.next_id += 1;
-        // Attach the per-render deadline only when a worker actually starts executing this
-        // job, so bursts of queued renders do not time out while waiting in the queue.
-        let control = OperationControl::new();
-        let job = Arc::new(InFlightJob {
-            id,
-            hash,
-            source,
-            options,
-            streaming,
-            priority: std::sync::atomic::AtomicU8::new(priority.index()),
-            queued_at: Instant::now(),
-            control,
-            subscribers: Mutex::new(vec![Arc::clone(&slot)]),
-        });
-        state.queue.push_back(Arc::clone(&job));
-        drop(state);
-        self.wake_worker.notify_one();
-        // A subscriber can schedule again from wake(). Publish the replacement first.
-        if let Some(old) = displaced {
-            old.finish(ScheduledOutcome {
-                result: Err(RenderError::QueueFull {
-                    queued: self.max_queued,
-                    limit: self.max_queued,
-                }),
-                diagnostic: None,
-            });
-        }
-
-        RenderSubscription {
-            scheduler: self,
-            job: Some(job),
-            slot,
-            ready_outcome: None,
-        }
-    }
-
+impl SchedulerInner {
     fn release_subscriber(&self, job: &InFlightJob, slot: &Arc<Mutex<SubscriberSlot>>) {
         // Serialize the last removal with schedule() joining this job.
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -558,11 +437,14 @@ impl RenderScheduler {
         }
     }
 
-    fn ensure_workers_locked(&'static self, state: &mut SchedulerState) -> std::io::Result<()> {
+    fn ensure_workers_locked(self: &Arc<Self>, state: &mut SchedulerState) -> std::io::Result<()> {
         while state.workers_started < self.max_workers {
             let index = state.workers_started;
             match self.spawn_worker(index) {
-                Ok(_) => state.workers_started += 1,
+                Ok(handle) => {
+                    state.workers.push(handle);
+                    state.workers_started += 1;
+                }
                 Err(err) if index == 0 => return Err(err),
                 Err(_) => break, // Keep serving with fewer workers and retry next time.
             }
@@ -570,7 +452,10 @@ impl RenderScheduler {
         Ok(())
     }
 
-    fn spawn_worker(&'static self, index: usize) -> std::io::Result<std::thread::JoinHandle<()>> {
+    fn spawn_worker(
+        self: &Arc<Self>,
+        index: usize,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
         #[cfg(test)]
         if self
             .fail_spawn
@@ -578,16 +463,37 @@ impl RenderScheduler {
         {
             return Err(std::io::Error::other("simulated spawn failure"));
         }
+        let inner = Arc::clone(self);
         std::thread::Builder::new()
             .name(format!("nsh-mermaid-worker-{index}"))
-            .spawn(move || self.worker_loop())
+            .spawn(move || inner.worker_loop())
     }
 
-    fn worker_loop(&self) {
+    fn worker_loop(self: Arc<Self>) {
+        #[cfg(test)]
+        struct WorkerCounter(Arc<SchedulerInner>);
+        #[cfg(test)]
+        impl Drop for WorkerCounter {
+            fn drop(&mut self) {
+                self.0
+                    .live_workers
+                    .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        #[cfg(test)]
+        let _worker_counter = {
+            self.live_workers
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            WorkerCounter(Arc::clone(&self))
+        };
+
         loop {
             let job = {
                 let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 loop {
+                    if state.shutdown {
+                        return;
+                    }
                     if let Some(index) =
                         next_job_index(&state.queue, Instant::now(), self.max_queue_wait)
                     {
@@ -672,8 +578,7 @@ impl RenderScheduler {
         }
     }
 
-    /// Number of queued (not yet started) jobs.
-    pub fn queued_len(&self) -> usize {
+    fn queued_len(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -681,13 +586,197 @@ impl RenderScheduler {
             .len()
     }
 
-    /// Number of currently executing jobs.
-    pub fn active_len(&self) -> usize {
+    fn active_len(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .active
             .len()
+    }
+}
+
+impl RenderScheduler {
+    fn new(max_workers: usize, max_queued: usize) -> Self {
+        Self::with_max_queue_wait(max_workers, max_queued, MAX_QUEUE_WAIT)
+    }
+
+    fn with_max_queue_wait(
+        max_workers: usize,
+        max_queued: usize,
+        max_queue_wait: Duration,
+    ) -> Self {
+        Self {
+            inner: Arc::new(SchedulerInner {
+                max_workers: max_workers.max(1),
+                max_queued: max_queued.max(1),
+                max_queue_wait,
+                state: Mutex::new(SchedulerState {
+                    next_id: 1,
+                    queue: VecDeque::new(),
+                    active: Vec::new(),
+                    workers_started: 0,
+                    workers: Vec::new(),
+                    shutdown: false,
+                }),
+                #[cfg(test)]
+                fail_spawn: false.into(),
+                #[cfg(test)]
+                panic_render: false.into(),
+                #[cfg(test)]
+                live_workers: std::sync::atomic::AtomicUsize::new(0),
+                wake_worker: Condvar::new(),
+            }),
+        }
+    }
+
+    /// Schedules a render on the background worker pool at [`RenderPriority::Normal`],
+    /// deduplicating identical in-flight requests.
+    pub fn schedule(
+        &self,
+        source: String,
+        options: RenderOptions,
+        streaming: bool,
+    ) -> RenderSubscription {
+        self.schedule_with_priority(source, options, streaming, RenderPriority::Normal)
+    }
+
+    /// Schedules a render with an explicit priority.
+    ///
+    /// Identical in-flight requests are still shared, whatever their priority: a job already
+    /// running for the same diagram is better than a second copy of it. When the queue is full,
+    /// a job of higher priority displaces the least important queued one instead of failing;
+    /// the displaced subscribers receive [`RenderError::QueueFull`].
+    pub fn schedule_with_priority(
+        &self,
+        source: String,
+        options: RenderOptions,
+        streaming: bool,
+        priority: RenderPriority,
+    ) -> RenderSubscription {
+        let hash = in_flight_hash(&source, &options);
+        let slot = Arc::new(Mutex::new(SubscriberSlot {
+            outcome: None,
+            waker: None,
+            dropped: false,
+        }));
+
+        let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(err) = self.inner.ensure_workers_locked(&mut state) {
+            return RenderSubscription::immediate(ScheduledOutcome {
+                result: Err(RenderError::Engine(format!(
+                    "cannot start render worker: {err}"
+                ))),
+                diagnostic: None,
+            });
+        }
+
+        // Deduplicate against currently running or queued jobs with the exact same request
+        // (and compatible streaming diagnostic mode).
+        let existing = state
+            .active
+            .iter()
+            .chain(state.queue.iter())
+            .find(|job| {
+                job.hash == hash
+                    && job.streaming == streaming
+                    && !job.control.is_cancelled()
+                    && same_in_flight_request(&job.source, &job.options, &source, &options)
+            })
+            .cloned();
+        if let Some(existing) = existing {
+            // A more urgent subscriber must not inherit the queued job's lower tier, or an
+            // export could join a prefetch and be dropped behind the same work it should lead.
+            existing
+                .priority
+                .fetch_max(priority.index(), std::sync::atomic::Ordering::Relaxed);
+            existing
+                .subscribers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(Arc::clone(&slot));
+            return RenderSubscription {
+                scheduler: Arc::downgrade(&self.inner),
+                job: Some(existing),
+                slot,
+                ready_outcome: None,
+            };
+        }
+
+        let mut displaced = None;
+        if state.queue.len() >= self.inner.max_queued {
+            // Make room only when this request outranks something already waiting. Only
+            // speculative work is displaceable: failing a new request is better than turning a
+            // diagram the user can see into an error because something else wanted its slot.
+            let now = Instant::now();
+            let weakest = state
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(_, job)| job.effective_priority(now) < RenderPriority::Visible)
+                .min_by_key(|(_, job)| (job.effective_priority(now), Reverse(job.queued_at)))
+                .map(|(index, job)| (index, job.effective_priority(now)));
+            match weakest {
+                Some((index, queued_priority)) if priority > queued_priority => {
+                    displaced = state.queue.remove(index);
+                }
+                _ => {
+                    return RenderSubscription::immediate(ScheduledOutcome {
+                        result: Err(RenderError::QueueFull {
+                            queued: state.queue.len(),
+                            limit: self.inner.max_queued,
+                        }),
+                        diagnostic: None,
+                    });
+                }
+            }
+        }
+
+        let id = state.next_id;
+        state.next_id += 1;
+        // Attach the per-render deadline only when a worker actually starts executing this
+        // job, so bursts of queued renders do not time out while waiting in the queue.
+        let control = OperationControl::new();
+        let job = Arc::new(InFlightJob {
+            id,
+            hash,
+            source,
+            options,
+            streaming,
+            priority: std::sync::atomic::AtomicU8::new(priority.index()),
+            queued_at: Instant::now(),
+            control,
+            subscribers: Mutex::new(vec![Arc::clone(&slot)]),
+        });
+        state.queue.push_back(Arc::clone(&job));
+        drop(state);
+        self.inner.wake_worker.notify_one();
+        // A subscriber can schedule again from wake(). Publish the replacement first.
+        if let Some(old) = displaced {
+            old.finish(ScheduledOutcome {
+                result: Err(RenderError::QueueFull {
+                    queued: self.inner.max_queued,
+                    limit: self.inner.max_queued,
+                }),
+                diagnostic: None,
+            });
+        }
+
+        RenderSubscription {
+            scheduler: Arc::downgrade(&self.inner),
+            job: Some(job),
+            slot,
+            ready_outcome: None,
+        }
+    }
+
+    /// Number of queued (not yet started) jobs.
+    pub fn queued_len(&self) -> usize {
+        self.inner.queued_len()
+    }
+
+    /// Number of currently executing jobs.
+    pub fn active_len(&self) -> usize {
+        self.inner.active_len()
     }
 }
 
@@ -786,9 +875,9 @@ mod tests {
 
     #[test]
     fn scheduler_rejects_when_queue_is_full() {
-        let sched = Box::leak(Box::new(RenderScheduler::new(1, 2)));
+        let sched = RenderScheduler::new(1, 2);
         {
-            let mut state = sched.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = sched.inner.state.lock().unwrap_or_else(|p| p.into_inner());
             state.workers_started = 1;
         }
 
@@ -964,16 +1053,16 @@ mod tests {
 
     #[test]
     fn displaced_subscriber_sees_the_replacement_when_woken() {
-        struct Observe(&'static RenderScheduler, AtomicUsize);
+        struct Observe(Arc<SchedulerInner>, AtomicUsize);
         impl std::task::Wake for Observe {
             fn wake(self: Arc<Self>) {
                 self.1.store(self.0.queued_len(), Ordering::SeqCst);
             }
         }
-        let sched: &'static RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 1)));
-        sched.state.lock().unwrap().workers_started = 1;
+        let sched = RenderScheduler::new(1, 1);
+        sched.inner.state.lock().unwrap().workers_started = 1;
         let mut old = sched.schedule("old".into(), RenderOptions::default(), false);
-        let observer = Arc::new(Observe(sched, AtomicUsize::new(0)));
+        let observer = Arc::new(Observe(Arc::clone(&sched.inner), AtomicUsize::new(0)));
         let waker = Waker::from(observer.clone());
         assert!(
             Pin::new(&mut old)
@@ -991,9 +1080,9 @@ mod tests {
 
     #[test]
     fn an_urgent_request_displaces_speculative_work_and_nothing_more() {
-        let sched: &'static RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 2)));
+        let sched = RenderScheduler::new(1, 2);
         {
-            let mut state = sched.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = sched.inner.state.lock().unwrap_or_else(|p| p.into_inner());
             state.workers_started = 1;
         }
         let opts = RenderOptions::default();
@@ -1047,9 +1136,9 @@ mod tests {
     /// A second, more urgent subscriber must not inherit the tier the job was queued at.
     #[test]
     fn joining_a_queued_request_raises_its_priority() {
-        let sched: &'static RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 8)));
+        let sched = RenderScheduler::new(1, 8);
         {
-            let mut state = sched.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = sched.inner.state.lock().unwrap_or_else(|p| p.into_inner());
             state.workers_started = 1;
         }
         let opts = RenderOptions::default();
@@ -1084,10 +1173,11 @@ mod tests {
     fn a_queued_render_past_the_queue_budget_is_dropped() {
         // A fresh scheduler waits the documented budget; the test then shrinks it so the drop
         // path is reached without a ten-second test.
-        assert_eq!(RenderScheduler::new(1, 8).max_queue_wait, MAX_QUEUE_WAIT);
-        let sched: &'static mut RenderScheduler = Box::leak(Box::new(RenderScheduler::new(1, 8)));
-        sched.max_queue_wait = Duration::ZERO;
-        let sched: &'static RenderScheduler = sched;
+        assert_eq!(
+            RenderScheduler::new(1, 8).inner.max_queue_wait,
+            MAX_QUEUE_WAIT
+        );
+        let sched = RenderScheduler::with_max_queue_wait(1, 8, Duration::ZERO);
 
         let busy = format!(
             "flowchart TD\n{}",
@@ -1113,9 +1203,9 @@ mod tests {
 
     #[test]
     fn scheduler_cancels_only_when_last_subscriber_drops() {
-        let sched = Box::leak(Box::new(RenderScheduler::new(1, 8)));
+        let sched = RenderScheduler::new(1, 8);
         {
-            let mut state = sched.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = sched.inner.state.lock().unwrap_or_else(|p| p.into_inner());
             state.workers_started = 1;
         }
 
@@ -1139,18 +1229,76 @@ mod tests {
 
     #[test]
     fn worker_recovers_after_spawn_failure_and_render_panic() {
-        let sched = Box::leak(Box::new(RenderScheduler::new(1, 2)));
+        let sched = RenderScheduler::new(1, 2);
         let submit = || sched.schedule(String::new(), RenderOptions::default(), false);
-        sched.fail_spawn.store(true, Ordering::Relaxed);
+        sched.inner.fail_spawn.store(true, Ordering::Relaxed);
         let failed = submit().ready_outcome.take().expect("immediate error");
         assert!(matches!(failed.result, Err(RenderError::Engine(_))));
         assert_eq!(sched.queued_len(), 0);
 
         let wait = |sub: RenderSubscription| block_on(sub).result;
-        sched.panic_render.store(true, Ordering::Relaxed);
+        sched.inner.panic_render.store(true, Ordering::Relaxed);
         assert!(matches!(wait(submit()), Err(RenderError::Engine(_))));
         assert_eq!(sched.active_len(), 0);
         assert!(matches!(wait(submit()), Err(RenderError::EmptySource)));
+    }
+
+    #[test]
+    fn cancelling_one_subscriber_does_not_affect_sibling_subscriber() {
+        let sched = RenderScheduler::new(1, 8);
+        let opts = RenderOptions::default();
+        let source = "flowchart LR\n  Sub1 --> Sub2".to_string();
+
+        let sub1 = sched.schedule(source.clone(), opts.clone(), false);
+        let sub2 = sched.schedule(source, opts, false);
+        drop(sub1);
+
+        let outcome = block_on(sub2);
+        assert!(
+            outcome.result.is_ok(),
+            "sibling subscriber must still receive completed render, got {:?}",
+            outcome.result
+        );
+    }
+
+    #[test]
+    fn repeated_create_and_drop_reclaims_workers_and_inner_without_leaks() {
+        for round in 0..8 {
+            let sched = RenderScheduler::new(2, 8);
+            let weak = Arc::downgrade(&sched.inner);
+
+            let sub = sched.schedule(
+                format!("flowchart LR\n  R{round} --> Done"),
+                RenderOptions::default(),
+                false,
+            );
+            let outcome = block_on(sub);
+            assert!(outcome.result.is_ok(), "round {round} render succeeds");
+
+            // Queue one extra job with a parked worker count check or drop scheduler directly.
+            drop(sched);
+
+            assert!(
+                weak.upgrade().is_none(),
+                "round {round}: SchedulerInner and worker threads must be fully reclaimed on drop"
+            );
+        }
+
+        // Dropping a scheduler while a job is still queued cancels it cleanly.
+        let sched = RenderScheduler::new(1, 4);
+        sched.inner.state.lock().unwrap().workers_started = 1;
+        let queued_sub = sched.schedule(
+            "flowchart LR\n  Queued --> Cancel".into(),
+            RenderOptions::default(),
+            false,
+        );
+        let weak = Arc::downgrade(&sched.inner);
+        drop(sched);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(
+            block_on(queued_sub).result.unwrap_err(),
+            RenderError::Cancelled
+        );
     }
 
     #[test]
