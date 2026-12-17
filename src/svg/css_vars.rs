@@ -47,12 +47,26 @@ pub fn apply_css_vars_with_source(
     explicit: Option<&DiagramColors>,
     source: Option<&str>,
 ) -> String {
-    let pinned = source.map(PinnedStyles::parse).unwrap_or_default();
+    let declarations = source.map(super::recolor::color_declarations);
+    apply_css_vars_with_declarations(
+        svg,
+        palette,
+        explicit,
+        declarations.as_deref().unwrap_or_default(),
+    )
+}
+
+pub(crate) fn apply_css_vars_with_declarations(
+    svg: &str,
+    palette: &ResolvedPalette,
+    explicit: Option<&DiagramColors>,
+    declarations: &str,
+) -> String {
+    let pinned = PinnedStyles::parse(declarations);
     let lookup = palette_lookup(palette);
     let expanded = expand_self_closing_root(svg);
     let replaced = replace_palette_hexes(&expanded, &lookup, &pinned);
-    let with_style = inject_style_block(&replaced);
-    inject_root_variables(&with_style, palette, explicit)
+    inject_root_variables_and_style(&replaced, palette, explicit)
 }
 
 /// The paint declarations a Mermaid source pins with `style` / `linkStyle`.
@@ -75,7 +89,7 @@ struct PinnedStyles {
 impl PinnedStyles {
     fn parse(source: &str) -> Self {
         let mut pinned = Self::default();
-        for line in crate::svg::recolor::color_declarations(source).lines() {
+        for line in source.lines() {
             for statement in line.split(';') {
                 let statement = statement.trim();
                 let Some((keyword, rest)) = statement.split_once(char::is_whitespace) else {
@@ -243,21 +257,31 @@ fn palette_lookup(palette: &ResolvedPalette) -> HashMap<String, &'static str> {
 /// Replaces complete 6-digit palette hex tokens inside a paint value.
 /// Leaves 8-digit hexes (`#1a1b2680`) and longer tokens untouched.
 fn replace_hex_tokens(input: &str, lookup: &HashMap<String, &'static str>) -> Option<String> {
+    if input
+        .trim_start()
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("url("))
+    {
+        return None;
+    }
     let bytes = input.as_bytes();
     if !bytes.contains(&b'#') {
         return None;
     }
-    let mut out = String::with_capacity(input.len() + 32);
-    let mut changed = false;
+    let mut out: Option<String> = None;
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] == b'#'
             && let Some((variable, token_len)) = palette_token(input, index, lookup)
         {
-            out.push_str("var(");
-            out.push_str(variable);
-            out.push(')');
-            changed = true;
+            let buf = out.get_or_insert_with(|| {
+                let mut s = String::with_capacity(input.len() + 32);
+                s.push_str(&input[..index]);
+                s
+            });
+            buf.push_str("var(");
+            buf.push_str(variable);
+            buf.push(')');
             index += token_len;
             continue;
         }
@@ -266,10 +290,12 @@ fn replace_hex_tokens(input: &str, lookup: &HashMap<String, &'static str>) -> Op
         let Some(ch) = input[index..].chars().next() else {
             break;
         };
-        out.push(ch);
+        if let Some(buf) = out.as_mut() {
+            buf.push(ch);
+        }
         index += ch.len_utf8();
     }
-    changed.then_some(out)
+    out
 }
 
 /// `#abcdef` at `start`, if it is a whole palette token: six ASCII hex digits and no seventh.
@@ -293,10 +319,14 @@ fn palette_token(
     {
         return None;
     }
-    let hex = std::str::from_utf8(hex).ok()?;
-    let candidate = format!("#{}", hex.to_ascii_lowercase());
+    let mut candidate = [0u8; TOKEN_LEN];
+    candidate[0] = b'#';
+    for (dst, &src) in candidate[1..].iter_mut().zip(hex) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let candidate = std::str::from_utf8(&candidate).ok()?;
     lookup
-        .get(&candidate)
+        .get(candidate)
         .copied()
         .map(|variable| (variable, TOKEN_LEN))
 }
@@ -327,8 +357,7 @@ fn replace_declaration_colors(
         return None;
     }
     let bytes = css.as_bytes();
-    let mut out = String::with_capacity(css.len() + 32);
-    let mut changed = false;
+    let mut out: Option<String> = None;
     let mut index = 0;
     let mut depth = initial_depth;
     // Past the `:` of the current declaration, where a color value lives.
@@ -344,7 +373,9 @@ fn replace_declaration_colors(
                 .find("*/")
                 .map(|rel| index + 2 + rel + 2)
                 .unwrap_or(bytes.len());
-            out.push_str(&css[index..end]);
+            if let Some(buf) = out.as_mut() {
+                buf.push_str(&css[index..end]);
+            }
             index = end;
             continue;
         }
@@ -364,7 +395,9 @@ fn replace_declaration_colors(
                 }
             }
             let end = end.min(bytes.len());
-            out.push_str(&css[index..end]);
+            if let Some(buf) = out.as_mut() {
+                buf.push_str(&css[index..end]);
+            }
             index = end;
             continue;
         }
@@ -373,26 +406,34 @@ fn replace_declaration_colors(
             b'{' => {
                 depth += 1;
                 in_value = false;
-                out.push('{');
+                if let Some(buf) = out.as_mut() {
+                    buf.push('{');
+                }
                 index += 1;
                 continue;
             }
             b'}' => {
                 depth = depth.saturating_sub(1);
                 in_value = false;
-                out.push('}');
+                if let Some(buf) = out.as_mut() {
+                    buf.push('}');
+                }
                 index += 1;
                 continue;
             }
             b';' => {
                 in_value = false;
-                out.push(';');
+                if let Some(buf) = out.as_mut() {
+                    buf.push(';');
+                }
                 index += 1;
                 continue;
             }
             b':' if depth > 0 => {
                 in_value = true;
-                out.push(':');
+                if let Some(buf) = out.as_mut() {
+                    buf.push(':');
+                }
                 index += 1;
                 continue;
             }
@@ -402,7 +443,9 @@ fn replace_declaration_colors(
         if depth > 0 && in_value {
             if !in_url && bytes[index..].starts_with(b"url(") {
                 in_url = true;
-                out.push_str("url(");
+                if let Some(buf) = out.as_mut() {
+                    buf.push_str("url(");
+                }
                 index += 4;
                 continue;
             }
@@ -411,7 +454,9 @@ fn replace_declaration_colors(
                     in_url = false;
                 }
                 if let Some(ch) = css[index..].chars().next() {
-                    out.push(ch);
+                    if let Some(buf) = out.as_mut() {
+                        buf.push(ch);
+                    }
                     index += ch.len_utf8();
                     continue;
                 }
@@ -419,10 +464,14 @@ fn replace_declaration_colors(
             if byte == b'#'
                 && let Some((variable, token_len)) = palette_token(css, index, lookup)
             {
-                out.push_str("var(");
-                out.push_str(variable);
-                out.push(')');
-                changed = true;
+                let buf = out.get_or_insert_with(|| {
+                    let mut s = String::with_capacity(css.len() + 32);
+                    s.push_str(&css[..index]);
+                    s
+                });
+                buf.push_str("var(");
+                buf.push_str(variable);
+                buf.push(')');
                 index += token_len;
                 continue;
             }
@@ -431,14 +480,41 @@ fn replace_declaration_colors(
         let Some(ch) = css[index..].chars().next() else {
             break;
         };
-        out.push(ch);
+        if let Some(buf) = out.as_mut() {
+            buf.push(ch);
+        }
         index += ch.len_utf8();
     }
-    changed.then_some(out)
+    out
 }
 
 fn is_paint_attr(key: &str) -> bool {
     matches!(key, "fill" | "stroke" | "stop-color" | "color" | "style")
+}
+
+fn rewrite_paint_attr_value(
+    key: &str,
+    value: &str,
+    lookup: &HashMap<String, &'static str>,
+    guard: Option<Guard<'_>>,
+) -> Option<String> {
+    if !is_paint_attr(key) {
+        return None;
+    }
+    if let Some(guard) = guard {
+        // A `style` attribute is a declaration list; when this element pins any of its
+        // properties, leave the whole list as the author wrote it.
+        if key == "style" || guard.protects(key) {
+            return None;
+        }
+    }
+    // `style` holds declarations, so it gets the same treatment as a `<style>` block; a plain
+    // paint attribute holds exactly one value.
+    if key == "style" {
+        replace_style_attribute_colors(value, lookup)
+    } else {
+        replace_hex_tokens(value, lookup)
+    }
 }
 
 fn rewrite_attributes<'a>(
@@ -446,44 +522,38 @@ fn rewrite_attributes<'a>(
     lookup: &HashMap<String, &'static str>,
     guard: Option<Guard<'_>>,
 ) -> BytesStart<'a> {
-    let Ok(attributes) = tag.attributes().collect::<Result<Vec<_>, _>>() else {
+    // Pass 1 (zero allocations): scan for the first attribute that needs rewriting.
+    let mut first_change: Option<(usize, String)> = None;
+    for (idx, attr) in tag.attributes().enumerate() {
+        let Ok(attr) = attr else {
+            return tag;
+        };
+        if first_change.is_none()
+            && let Some(replaced) =
+                rewrite_paint_attr_value(attr.key.as_ref(), attr.value.as_ref(), lookup, guard)
+        {
+            first_change = Some((idx, replaced));
+        }
+    }
+    let Some((first_idx, first_replaced)) = first_change else {
         return tag;
     };
-    let mut replacements: Vec<(usize, String)> = Vec::new();
-    for (idx, attr) in attributes.iter().enumerate() {
-        let key = attr.key.as_ref();
-        if !is_paint_attr(key) {
-            continue;
-        }
-        if let Some(guard) = guard {
-            // A `style` attribute is a declaration list; when this element pins any of its
-            // properties, leave the whole list as the author wrote it.
-            if key == "style" || guard.protects(key) {
-                continue;
-            }
-        }
-        // `style` holds declarations, so it gets the same treatment as a `<style>` block; a plain
-        // paint attribute holds exactly one value.
-        let replaced = if key == "style" {
-            replace_style_attribute_colors(attr.value.as_ref(), lookup)
-        } else {
-            replace_hex_tokens(attr.value.as_ref(), lookup)
-        };
-        if let Some(replaced) = replaced {
-            replacements.push((idx, replaced));
-        }
-    }
-    if replacements.is_empty() {
-        return tag;
-    }
 
-    let mut updated = tag.clone().into_owned();
-    updated.clear_attributes();
-    let mut rep_iter = replacements.into_iter().peekable();
-    for (idx, mut attr) in attributes.into_iter().enumerate() {
-        if rep_iter.peek().is_some_and(|(r_idx, _)| *r_idx == idx) {
-            let (_, value) = rep_iter.next().unwrap();
-            attr.value = Cow::Owned(value);
+    // Pass 2: rebuild only when at least one attribute actually changed, preserving attribute
+    // order and raw entity escaping on untouched attributes.
+    let mut updated = BytesStart::new(tag.name().as_ref().to_owned());
+    let mut first_replaced = Some(first_replaced);
+    for (idx, attr) in tag.attributes().enumerate() {
+        let Ok(mut attr) = attr else {
+            return tag;
+        };
+        if idx == first_idx {
+            attr.value = Cow::Owned(first_replaced.take().unwrap());
+        } else if idx > first_idx
+            && let Some(replaced) =
+                rewrite_paint_attr_value(attr.key.as_ref(), attr.value.as_ref(), lookup, guard)
+        {
+            attr.value = Cow::Owned(replaced);
         }
         updated.push_attribute(attr);
     }
@@ -595,26 +665,9 @@ fn subtree_guard<'a>(
     node.map(|(_, properties)| Guard::Only(properties))
 }
 
-/// Inserts the derived-variable block right after the root tag.
-fn inject_style_block(svg: &str) -> String {
-    let Some((_, tag_end)) = find_svg_open_tag(svg) else {
-        return svg.to_owned();
-    };
-    let css = "\n  svg {\n    --_text: var(--fg);\n    --_text-sec: var(--muted, color-mix(in srgb, var(--fg) 60%, var(--bg)));\n    --_text-muted: var(--muted, color-mix(in srgb, var(--fg) 40%, var(--bg)));\n    --_text-faint: color-mix(in srgb, var(--fg) 25%, var(--bg));\n    --_line: var(--line, color-mix(in srgb, var(--fg) 50%, var(--bg)));\n    --_arrow: var(--accent, color-mix(in srgb, var(--fg) 85%, var(--bg)));\n    --_node-fill: var(--surface, color-mix(in srgb, var(--fg) 3%, var(--bg)));\n    --_node-stroke: var(--border, color-mix(in srgb, var(--fg) 20%, var(--bg)));\n    --_group-hdr: color-mix(in srgb, var(--fg) 5%, var(--bg));\n    --_inner-stroke: color-mix(in srgb, var(--fg) 12%, var(--bg));\n    --_key-badge: color-mix(in srgb, var(--fg) 10%, var(--bg));\n  }\n";
-    let mut out = String::with_capacity(svg.len() + css.len() + 7);
-    out.push_str(&svg[..tag_end + 1]);
-    out.push_str("<style>");
-    out.push_str(css);
-    out.push_str("</style>");
-    out.push_str(&svg[tag_end + 1..]);
-    out
-}
-
-/// Adds `--bg`, `--fg`, and any explicitly enriched overrides as `style` variables on `<svg>`.
-///
-/// Unset enrichment slots are intentionally omitted so overriding `--bg` / `--fg` on the root
-/// re-derives them via `color-mix()`.
-fn inject_root_variables(
+/// Inserts root `--bg` / `--fg` / explicit override variables on `<svg>` and the derived-variable
+/// `<style>` block immediately after the root open tag in a single pass.
+fn inject_root_variables_and_style(
     svg: &str,
     palette: &ResolvedPalette,
     explicit: Option<&DiagramColors>,
@@ -661,9 +714,14 @@ fn inject_root_variables(
     }
     let open_tag = upsert_attr(tag, "style", &style);
 
-    let mut out = String::with_capacity(svg.len() + style.len() + 16);
+    const DERIVED_CSS: &str = "\n  svg {\n    --_text: var(--fg);\n    --_text-sec: var(--muted, color-mix(in srgb, var(--fg) 60%, var(--bg)));\n    --_text-muted: var(--muted, color-mix(in srgb, var(--fg) 40%, var(--bg)));\n    --_text-faint: color-mix(in srgb, var(--fg) 25%, var(--bg));\n    --_line: var(--line, color-mix(in srgb, var(--fg) 50%, var(--bg)));\n    --_arrow: var(--accent, color-mix(in srgb, var(--fg) 85%, var(--bg)));\n    --_node-fill: var(--surface, color-mix(in srgb, var(--fg) 3%, var(--bg)));\n    --_node-stroke: var(--border, color-mix(in srgb, var(--fg) 20%, var(--bg)));\n    --_group-hdr: color-mix(in srgb, var(--fg) 5%, var(--bg));\n    --_inner-stroke: color-mix(in srgb, var(--fg) 12%, var(--bg));\n    --_key-badge: color-mix(in srgb, var(--fg) 10%, var(--bg));\n  }\n";
+
+    let mut out = String::with_capacity(svg.len() + open_tag.len() + DERIVED_CSS.len() + 16);
     out.push_str(&svg[..start]);
     out.push_str(&open_tag);
+    out.push_str("<style>");
+    out.push_str(DERIVED_CSS);
+    out.push_str("</style>");
     out.push_str(&svg[end + 1..]);
     out
 }
@@ -775,11 +833,12 @@ mod tests {
     fn style_attributes_rewrite_values_but_not_url_references() {
         let palette = DiagramColors::mono("#18181b", "#fafafa").resolve();
         let svg = format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:{bg};stroke:url({bg})"/></svg>"##,
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url({bg})" style="fill:{bg};stroke:url({bg})"/></svg>"##,
             bg = palette.bg
         );
         let out = apply_css_vars(&svg, &palette);
         assert!(out.contains("fill:var(--bg)"), "{out}");
+        assert!(out.contains(r##"fill="url(#18181b)""##));
         assert!(out.contains("stroke:url(#18181b)"), "{out}");
     }
 
@@ -806,5 +865,36 @@ mod tests {
         let out = apply_css_vars(svg, &palette);
         assert!(out.contains("/* 背景 #18181b，正文 #fafafa */"), "{out}");
         assert!(out.contains(".a { fill: var(--bg); }"), "{out}");
+    }
+
+    #[test]
+    fn preserves_attribute_order_entities_single_quotes_and_malformed_fallback() {
+        let palette = DiagramColors::mono("#18181b", "#fafafa").resolve();
+        // Single-quoted attributes and pre-escaped XML entities must not be double-escaped,
+        // and attribute order must be preserved when a sibling paint attribute is rewritten.
+        let svg = r##"<svg viewBox='0 0 10 10'><rect data-label="A &amp; B" fill='#18181b' stroke="#fafafa" data-tail="1"/></svg>"##;
+        let out = apply_css_vars(svg, &palette);
+        assert!(
+            out.contains(
+                r#"data-label="A &amp; B" fill="var(--bg)" stroke="var(--_text)" data-tail="1""#
+            ),
+            "attribute order and single-escaped entities must be preserved: {out}"
+        );
+        assert!(
+            !out.contains("&amp;amp;"),
+            "must not double-escape entities: {out}"
+        );
+
+        // Self-closing root expands cleanly and receives root vars + derived style block.
+        let self_closing = r#"<svg viewBox="0 0 10 10"/>"#;
+        let expanded = apply_css_vars(self_closing, &palette);
+        assert!(expanded.contains("--bg:#18181b;--fg:#fafafa"), "{expanded}");
+        assert!(expanded.contains("<style>"), "{expanded}");
+        assert!(expanded.ends_with("</svg>"), "{expanded}");
+
+        // Malformed XML falls back without panicking.
+        let malformed = r##"<svg><rect fill="#18181b" broken="unclosed</svg>"##;
+        let fallback = apply_css_vars(malformed, &palette);
+        assert!(fallback.contains("--bg:#18181b"), "{fallback}");
     }
 }
