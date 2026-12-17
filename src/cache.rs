@@ -2,7 +2,7 @@
 //!
 //! Two ceilings bound it: [`CACHE_CAPACITY`] entries and [`CACHE_MAX_BYTES`] of estimated
 //! payload. A diagram is stored as [`Arc<RenderedDiagram>`], so a hit hands the caller a
-//! handle to the cached strings instead of copying the SVG and its base64 twin.
+//! handle to the cached SVG without copying it.
 
 use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
@@ -18,8 +18,8 @@ pub const CACHE_CAPACITY: usize = 64;
 
 /// Maximum estimated payload retained in the in-memory LRU cache (16 MiB).
 ///
-/// The estimate counts the source, the SVG and the base64 `data:` URI, which is what a hit
-/// holds on to. Decoded images and host-side copies are not counted.
+/// The estimate counts the source, the cloned options/styles, and the shared SVG bytes.
+/// On-demand `data:` URIs, decoded images, and host-side copies are not retained in the cache.
 pub const CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// One entry may not take more than this share of [`CACHE_MAX_BYTES`], so a single wall-sized
@@ -160,7 +160,7 @@ fn options_bytes(options: &RenderOptions) -> usize {
 }
 
 fn payload_bytes(source: &str, options: &RenderOptions, diagram: &RenderedDiagram) -> usize {
-    source.len() + options_bytes(options) + diagram.svg.len() + diagram.data_uri.len()
+    source.len() + options_bytes(options) + diagram.svg().len()
 }
 
 impl CacheEntry {
@@ -298,12 +298,7 @@ mod tests {
     }
 
     fn make_diagram(svg: &str) -> Arc<RenderedDiagram> {
-        Arc::new(RenderedDiagram {
-            svg: svg.to_owned(),
-            data_uri: String::new(),
-            width: 100.0,
-            height: 50.0,
-        })
+        Arc::new(RenderedDiagram::new(svg, 100.0, 50.0).expect("valid test diagram"))
     }
 
     #[test]
@@ -315,7 +310,7 @@ mod tests {
         insert("lru-1", &options, make_diagram("svg-1"));
 
         // Touch k0 so k1 becomes the least recently used entry
-        assert_eq!(get("lru-0", &options).unwrap().svg, "svg-0");
+        assert_eq!(get("lru-0", &options).unwrap().svg(), "svg-0");
 
         for i in 2..=CACHE_CAPACITY {
             insert(&format!("lru-{i}"), &options, make_diagram("svg"));
@@ -335,12 +330,7 @@ mod tests {
 
     /// A diagram whose payload is close to `bytes`, so budget tests need no real renders.
     fn sized_diagram(bytes: usize) -> Arc<RenderedDiagram> {
-        Arc::new(RenderedDiagram {
-            svg: "s".repeat(bytes),
-            data_uri: String::new(),
-            width: 1.0,
-            height: 1.0,
-        })
+        Arc::new(RenderedDiagram::new("s".repeat(bytes), 1.0, 1.0).expect("valid test diagram"))
     }
 
     fn megabyte() -> usize {
@@ -382,7 +372,7 @@ mod tests {
         // Over a quarter of the budget: the render still hands the caller its handle, but the
         // entry is not stored and nothing else is evicted for it.
         let huge = insert("huge", &options, sized_diagram(MAX_ENTRY_SHARE + 1));
-        assert_eq!(huge.svg.len(), MAX_ENTRY_SHARE + 1);
+        assert_eq!(huge.svg().len(), MAX_ENTRY_SHARE + 1);
         assert_eq!(render_cache_len(), 2);
         assert!(get("small-a", &options).is_some());
         assert!(get("small-b", &options).is_some());

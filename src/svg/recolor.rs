@@ -20,7 +20,7 @@ pub(crate) fn recolor_family_defaults(
     svg: &str,
     family: DiagramType,
     palette: &ResolvedPalette,
-    source: &str,
+    declarations: &str,
 ) -> String {
     let mut mapping = Vec::new();
     match family {
@@ -52,7 +52,6 @@ pub(crate) fn recolor_family_defaults(
 
     // Only declarations can opt out: a hex string in a comment or a label is text, and used to
     // switch the stock palette off by accident.
-    let declarations = color_declarations(source);
     let declarations = declarations.to_ascii_lowercase();
     mapping.retain(|(old, _)| !source_mentions_color(&declarations, old));
     if mapping.is_empty() {
@@ -290,8 +289,8 @@ mod tests {
         )
         .expect("commented render");
 
-        assert_ne!(section_fill(&plain.svg), "#191970");
-        assert_eq!(section_fill(&plain.svg), section_fill(&commented.svg));
+        assert_ne!(section_fill(plain.svg()), "#191970");
+        assert_eq!(section_fill(plain.svg()), section_fill(commented.svg()));
     }
 
     /// The same text inside a label is still text.
@@ -308,8 +307,8 @@ mod tests {
         )
         .expect("labelled render");
 
-        assert_eq!(section_fill(&plain.svg), section_fill(&labelled.svg));
-        assert_ne!(section_fill(&labelled.svg), "#191970");
+        assert_eq!(section_fill(plain.svg()), section_fill(labelled.svg()));
+        assert_ne!(section_fill(labelled.svg()), "#191970");
     }
 
     /// A real declaration still wins over the derived palette: C4 states its colors in
@@ -337,7 +336,7 @@ mod tests {
             svg,
             DiagramType::C4,
             &palette,
-            "C4Context\n UpdateElementStyle(x, $bgColor=\"#444444\")",
+            &color_declarations("C4Context\n UpdateElementStyle(x, $bgColor=\"#444444\")"),
         );
         assert!(out.contains("#444444"));
 
@@ -346,7 +345,7 @@ mod tests {
             svg,
             DiagramType::C4,
             &palette,
-            "C4Context\n UpdateElementStyle(x, $bgColor=\"#444\")",
+            &color_declarations("C4Context\n UpdateElementStyle(x, $bgColor=\"#444\")"),
         );
         assert!(out_short.contains("#444444"));
     }

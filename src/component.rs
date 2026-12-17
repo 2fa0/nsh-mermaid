@@ -258,8 +258,8 @@ fn error_kind(error: &RenderError, diagnostic: Option<&Diagnostic>) -> &'static 
 /// The payload `on_render` reports: the size the view draws at, nothing else.
 fn render_event(diagram: &RenderedDiagram) -> JsonValue {
     serde_json::json!({
-        "width": diagram.width,
-        "height": diagram.height,
+        "width": diagram.width(),
+        "height": diagram.height(),
     })
 }
 
@@ -870,14 +870,14 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
                     max_height: props.max_height.get(),
                 };
                 // Sizing never invalidates a diagram that rendered: fall back to its own size.
-                let (w, h) = display_size(diagram.width, diagram.height, &bounds)
-                    .unwrap_or((diagram.width, diagram.height));
+                let (w, h) = display_size(diagram.width(), diagram.height(), &bounds)
+                    .unwrap_or((diagram.width(), diagram.height()));
                 let label = props
                     .label
                     .get()
                     .unwrap_or_else(|| "Mermaid diagram".to_string());
 
-                image(diagram.data_uri.clone())
+                image(diagram.to_data_uri())
                     .w(px(w))
                     .h(px(h))
                     .label(label)
@@ -1095,7 +1095,7 @@ impl MermaidBridge {
     pub async fn get_svg(code: String, options_json: String) -> Result<String, String> {
         render_for_export(code, parse_bridge_options(&options_json).0)
             .await
-            .map(|diagram| diagram.svg.clone())
+            .map(|diagram| diagram.svg().to_owned())
     }
 
     /// Rasterizes `code` to a Base64-encoded PNG data URI (`data:image/png;base64,...`).
@@ -1137,12 +1137,10 @@ mod tests {
     use crate::stream::{ViewContent, ViewState};
 
     fn diagram(width: f32) -> std::sync::Arc<RenderedDiagram> {
-        std::sync::Arc::new(RenderedDiagram {
-            svg: format!("<svg width=\"{width}\"/>"),
-            data_uri: format!("data:image/svg+xml;base64,{width}"),
-            width,
-            height: width / 2.0,
-        })
+        std::sync::Arc::new(
+            RenderedDiagram::new(format!("<svg width=\"{width}\"/>"), width, width / 2.0)
+                .expect("valid test diagram"),
+        )
     }
 
     /// The event a host receives is a contract with the TS types: `{ width, height }` about the
@@ -1441,12 +1439,10 @@ mod tests {
 
         /// A diagram whose width names it, so the screen says which one arrived.
         fn named(width: f32) -> Arc<RenderedDiagram> {
-            Arc::new(RenderedDiagram {
-                svg: format!("<svg width=\"{width}\"/>"),
-                data_uri: format!("data:image/svg+xml;base64,{width}"),
-                width,
-                height: width / 2.0,
-            })
+            Arc::new(
+                RenderedDiagram::new(format!("<svg width=\"{width}\"/>"), width, width / 2.0)
+                    .expect("valid test diagram"),
+            )
         }
 
         /// Shows the width of the diagram it ended up with: 2 when the newest request wins.
@@ -1479,7 +1475,7 @@ mod tests {
 
             view().child(dynamic(move || {
                 let width = match shown.get() {
-                    ViewContent::Diagram(diagram) => diagram.width,
+                    ViewContent::Diagram(diagram) => diagram.width(),
                     _ => 0.0,
                 };
                 text(format!("width:{width}")).into_element()

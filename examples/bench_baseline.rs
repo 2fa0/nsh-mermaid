@@ -21,11 +21,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use nsh_mermaid::ascii::{AsciiCanvas, AsciiTheme, CharRole, ColorMode};
-use nsh_mermaid::svg::{apply_css_vars, apply_svg_styles, encode_svg_data_uri, SvgStyleOptions};
+use nsh_mermaid::svg::{SvgStyleOptions, apply_css_vars, apply_svg_styles, encode_svg_data_uri};
 use nsh_mermaid::{
+    AsciiRenderOptions, DisplayBounds, MermaidTheme, RenderLimits, RenderOptions, SvgColorMode,
     clear_render_cache, display_size, render_mermaid, render_mermaid_ascii, render_mermaid_shared,
-    render_mermaid_uncached, AsciiRenderOptions, DisplayBounds, MermaidTheme, RenderLimits,
-    RenderOptions, SvgColorMode,
+    render_mermaid_uncached,
 };
 
 struct CountingAlloc;
@@ -350,13 +350,13 @@ fn main() {
         let opts = opts_resolved.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow2 resolved");
-            std::fs::write(dir.join("flow2_resolved.svg"), &d.svg).unwrap();
+            std::fs::write(dir.join("flow2_resolved.svg"), &d.svg()).unwrap();
         }
         run(
             "flow2_resolved_uncached",
             Box::new(move || {
                 let d = render_mermaid_uncached(&src, &opts).expect("flow2 resolved");
-                d.svg.len()
+                d.svg().len()
             }),
         );
     }
@@ -366,13 +366,13 @@ fn main() {
         let opts = opts_css_vars.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow2 css_vars");
-            std::fs::write(dir.join("flow2_css_vars.svg"), &d.svg).unwrap();
+            std::fs::write(dir.join("flow2_css_vars.svg"), &d.svg()).unwrap();
         }
         run(
             "flow2_css_vars_uncached",
             Box::new(move || {
                 let d = render_mermaid_uncached(&src, &opts).expect("flow2 css_vars");
-                d.svg.len()
+                d.svg().len()
             }),
         );
     }
@@ -382,13 +382,13 @@ fn main() {
         let opts = opts_resolved.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow200 resolved");
-            std::fs::write(dir.join("flow200_resolved.svg"), &d.svg).unwrap();
+            std::fs::write(dir.join("flow200_resolved.svg"), &d.svg()).unwrap();
         }
         run(
             "flow200_resolved_uncached",
             Box::new(move || {
                 let d = render_mermaid_uncached(&src, &opts).expect("flow200 resolved");
-                d.svg.len()
+                d.svg().len()
             }),
         );
     }
@@ -398,13 +398,13 @@ fn main() {
         let opts = opts_css_vars.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow200 css_vars");
-            std::fs::write(dir.join("flow200_css_vars.svg"), &d.svg).unwrap();
+            std::fs::write(dir.join("flow200_css_vars.svg"), &d.svg()).unwrap();
         }
         run(
             "flow200_css_vars_uncached",
             Box::new(move || {
                 let d = render_mermaid_uncached(&src, &opts).expect("flow200 css_vars");
-                d.svg.len()
+                d.svg().len()
             }),
         );
     }
@@ -418,7 +418,7 @@ fn main() {
             "flow200_hit_shared",
             Box::new(move || {
                 let d = render_mermaid_shared(&src, &opts).expect("shared hit");
-                d.svg.len()
+                d.svg().len()
             }),
         );
     }
@@ -432,14 +432,14 @@ fn main() {
             "flow200_hit_owned",
             Box::new(move || {
                 let d = render_mermaid(&src, &opts).expect("owned hit");
-                d.svg.len()
+                d.svg().len()
             }),
         );
     }
 
     if want("flow200_uri_encode") {
         let pre = render_mermaid_uncached(&flow200, &opts_resolved).expect("pre flow200");
-        let svg = pre.svg;
+        let svg = pre.svg_shared();
         run(
             "flow200_uri_encode",
             Box::new(move || encode_svg_data_uri(&svg).len()),
@@ -448,7 +448,7 @@ fn main() {
 
     if want("flow200_css_vars_pass") {
         let pre = render_mermaid_uncached(&flow200, &opts_resolved).expect("pre flow200");
-        let svg = pre.svg;
+        let svg = pre.svg_shared();
         let pal = palette.clone();
         run(
             "flow200_css_vars_pass",
@@ -458,7 +458,7 @@ fn main() {
 
     if want("flow200_style_pass") {
         let pre = render_mermaid_uncached(&flow200, &opts_resolved).expect("pre flow200");
-        let svg = pre.svg;
+        let svg = pre.svg_shared();
         let st = style_opts.clone();
         run(
             "flow200_style_pass",
@@ -468,7 +468,7 @@ fn main() {
 
     if want("flow200_resize_only") {
         let pre = render_mermaid_uncached(&flow200, &opts_resolved).expect("pre flow200");
-        let (w, h) = (pre.width, pre.height);
+        let (w, h) = (pre.width(), pre.height());
         run(
             "flow200_resize_only",
             Box::new(move || {
@@ -493,13 +493,13 @@ fn main() {
         let opts = opts_resolved.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("xychart");
-            std::fs::write(dir.join("xychart_native.svg"), &d.svg).unwrap();
+            std::fs::write(dir.join("xychart_native.svg"), &d.svg()).unwrap();
         }
         run(
             "xychart_native_uncached",
             Box::new(move || {
                 let d = render_mermaid_uncached(&src, &opts).expect("xychart");
-                d.svg.len()
+                d.svg().len()
             }),
         );
     }

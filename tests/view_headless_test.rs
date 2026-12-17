@@ -53,7 +53,7 @@ fn diagram_size(screen: &Screen) -> Option<(f32, f32)> {
 fn natural_size(source: &str) -> (f32, f32) {
     let options = RenderOptions::with_theme(MermaidTheme::TokyoNightLight).transparent(true);
     let diagram = render_mermaid_uncached(source, &options).expect("the sample renders");
-    (diagram.width, diagram.height)
+    (diagram.width(), diagram.height())
 }
 
 /// Sizes come from the SVG's own `viewBox`, so they compare exactly but for float noise.
@@ -62,8 +62,11 @@ fn assert_size(actual: (f32, f32), expected: (f32, f32)) {
     assert!(same, "painted {actual:?}, expected {expected:?}");
 }
 
+static CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn a_diagram_that_is_not_cached_arrives_after_the_frame_that_asked_for_it() {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     clear_render_cache();
     let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Root>());
     let mut app = Headless::start(config).expect("the app starts");
@@ -91,6 +94,7 @@ fn a_diagram_that_is_not_cached_arrives_after_the_frame_that_asked_for_it() {
 
 #[test]
 fn new_text_replaces_the_diagram_and_the_new_one_wins() {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     clear_render_cache();
     let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Root>());
     let mut app = Headless::start(config).expect("the app starts");
@@ -119,6 +123,7 @@ fn new_text_replaces_the_diagram_and_the_new_one_wins() {
 
 #[test]
 fn a_source_that_does_not_parse_reports_where_it_broke() {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     clear_render_cache();
     let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<Broken>());
     let mut app = Headless::start(config).expect("the app starts");
@@ -202,6 +207,7 @@ fn StreamingRoot() -> impl IntoElement {
 
 #[test]
 fn switching_blocks_discards_pending_text_and_finishing_flushes_the_new_block() {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
     let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<StreamingRoot>());
     let mut app = Headless::start(config).expect("the app starts");
     app.first_render().expect("the first frame mounts");

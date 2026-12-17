@@ -60,7 +60,7 @@ fn the_source_ceiling_refuses_the_input_before_anything_parses() {
         &RenderOptions::default().limits(RenderLimits::offline()),
     )
     .expect("the offline budget renders");
-    assert!(rendered.svg.starts_with("<svg"));
+    assert!(rendered.svg().starts_with("<svg"));
     clear_render_cache();
 }
 
@@ -88,16 +88,16 @@ fn a_cache_hit_obeys_the_callers_output_ceiling() {
     let rendered = render_mermaid(FLOWCHART, &RenderOptions::default()).expect("renders");
     assert_eq!(render_cache_len(), 1);
 
-    let strict = RenderOptions::default().max_svg_bytes(Some(rendered.svg.len() - 1));
+    let strict = RenderOptions::default().max_svg_bytes(Some(rendered.svg().len() - 1));
     let err = render_mermaid(FLOWCHART, &strict).expect_err("the cached SVG is too large");
     assert!(matches!(err, RenderError::OutputTooLarge { .. }));
     assert!(too_large_message(&err).contains("rendered SVG"));
 
     // Exactly at the ceiling passes: the limit is a maximum, not a strict inequality.
-    let exact = RenderOptions::default().max_svg_bytes(Some(rendered.svg.len()));
+    let exact = RenderOptions::default().max_svg_bytes(Some(rendered.svg().len()));
     assert_eq!(
-        render_mermaid(FLOWCHART, &exact).expect("renders").svg,
-        rendered.svg
+        render_mermaid(FLOWCHART, &exact).expect("renders").svg(),
+        rendered.svg()
     );
     clear_render_cache();
 }
@@ -148,7 +148,7 @@ fn a_render_inside_its_deadline_keeps_working() {
     clear_render_cache();
     let options = RenderOptions::default().timeout(Some(Duration::from_secs(30)));
     let rendered = render_mermaid(FLOWCHART, &options).expect("renders inside the deadline");
-    assert!(rendered.svg.starts_with("<svg"));
+    assert!(rendered.svg().starts_with("<svg"));
     clear_render_cache();
 }
 
@@ -166,7 +166,7 @@ fn the_node_ceiling_refuses_a_diagram_with_too_many_nodes() {
     clear_render_cache();
     let source = "flowchart LR\n  A --> B --> C";
     let rendered = render_mermaid(source, &RenderOptions::default()).expect("three nodes fit");
-    assert!(rendered.svg.contains("class=\"node"));
+    assert!(rendered.svg().contains("class=\"node"));
     let strict = RenderOptions::default().max_nodes(Some(2));
     assert!(matches!(
         nsh_mermaid::cached_mermaid(source, &strict),
@@ -178,7 +178,10 @@ fn the_node_ceiling_refuses_a_diagram_with_too_many_nodes() {
     ));
     for limit in [3, 4] {
         let options = RenderOptions::default().max_nodes(Some(limit));
-        assert_eq!(render_mermaid(source, &options).unwrap().svg, rendered.svg);
+        assert_eq!(
+            render_mermaid(source, &options).unwrap().svg(),
+            rendered.svg()
+        );
     }
     clear_render_cache();
     let err = render_mermaid_uncached(source, &strict).expect_err("three nodes exceed two");
@@ -204,7 +207,7 @@ fn the_canvas_ceiling_applies_to_fresh_renders_and_cache_hits() {
     let _guard = cache_lock();
     clear_render_cache();
     let rendered = render_mermaid(FLOWCHART, &RenderOptions::default()).expect("renders");
-    let pixels = (rendered.width.ceil() as u64) * (rendered.height.ceil() as u64);
+    let pixels = (rendered.width().ceil() as u64) * (rendered.height().ceil() as u64);
     assert!(pixels > 1_000, "the fixture is a real canvas, got {pixels}");
 
     // A cache hit is subject to the same canvas ceiling as a fresh render.
@@ -216,8 +219,8 @@ fn the_canvas_ceiling_applies_to_fresh_renders_and_cache_hits() {
     // Exactly at the ceiling passes: it is a maximum, not a strict inequality.
     let exact = RenderOptions::default().max_canvas_pixels(Some(pixels));
     assert_eq!(
-        render_mermaid(FLOWCHART, &exact).expect("renders").svg,
-        rendered.svg
+        render_mermaid(FLOWCHART, &exact).expect("renders").svg(),
+        rendered.svg()
     );
     clear_render_cache();
 }
@@ -260,7 +263,7 @@ fn edge_group_expansion_counts_against_max_edges_independently_of_nodes() {
         .max_nodes(Some(100))
         .max_edges(Some(4));
     let rendered = render_mermaid_uncached(source, &admit).expect("4 expanded edges fit");
-    assert!(rendered.svg.starts_with("<svg"));
+    assert!(rendered.svg().starts_with("<svg"));
 }
 
 #[test]
@@ -268,7 +271,7 @@ fn zero_edge_budget_allows_edgeless_node_and_rejects_one_edge() {
     let opts = RenderOptions::default().max_edges(Some(0));
     let single = render_mermaid_uncached("flowchart LR\n  A[Only]", &opts)
         .expect("single node without edges passes with max_edges=0");
-    assert!(single.svg.starts_with("<svg"));
+    assert!(single.svg().starts_with("<svg"));
 
     let err = render_mermaid_uncached("flowchart LR\n  A --> B", &opts)
         .expect_err("one edge exceeds max_edges=0");
@@ -337,7 +340,7 @@ fn six_hundred_node_chain_is_not_blocked_by_merman_old_500_edge_default() {
     for limits in [RenderLimits::confirmed(), RenderLimits::offline()] {
         let opts = RenderOptions::default().limits(limits);
         match render_mermaid_uncached(&source, &opts) {
-            Ok(d) => assert!(d.svg.starts_with("<svg")),
+            Ok(d) => assert!(d.svg().starts_with("<svg")),
             Err(RenderError::TooLarge(msg)) => {
                 assert!(
                     !msg.contains("edge limit") && !msg.contains("maxEdges"),
@@ -360,7 +363,7 @@ fn cache_and_scheduler_do_not_bypass_strict_edge_budget() {
     let strict = RenderOptions::default().max_edges(Some(3));
 
     let rendered = render_mermaid(source, &loose).expect("loose budget renders");
-    assert!(rendered.svg.starts_with("<svg"));
+    assert!(rendered.svg().starts_with("<svg"));
 
     assert!(
         nsh_mermaid::cached_mermaid(source, &strict)
@@ -400,7 +403,7 @@ fn cache_and_scheduler_do_not_bypass_strict_edge_budget() {
     );
     let loose_out = poll_sub(&mut sub_loose);
     let diagram = loose_out.result.expect("loose scheduled request succeeds");
-    assert!(diagram.svg.starts_with("<svg"));
+    assert!(diagram.svg().starts_with("<svg"));
 
     clear_render_cache();
     assert!(matches!(

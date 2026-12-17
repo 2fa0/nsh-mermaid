@@ -24,7 +24,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use resvg::{tiny_skia, usvg};
 use usvg::FontdbResolver;
@@ -110,9 +110,18 @@ impl PngOptions {
 }
 
 /// System fonts are loaded once per process: loading them per diagram would dominate the cost.
+fn system_fonts() -> &'static Arc<usvg::fontdb::Database> {
+    static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    })
+}
+
 fn font_resolver() -> &'static FontdbResolver {
     static FONTS: OnceLock<FontdbResolver> = OnceLock::new();
-    FONTS.get_or_init(FontdbResolver::system)
+    FONTS.get_or_init(|| FontdbResolver::new(|| Arc::clone(system_fonts())))
 }
 
 /// The system fonts plus `options.font_files`, or `None` when no extra file was asked for (the
@@ -121,8 +130,7 @@ fn database(options: &PngOptions) -> Result<Option<usvg::fontdb::Database>, PngE
     if options.font_files.is_empty() {
         return Ok(None);
     }
-    let mut db = usvg::fontdb::Database::new();
-    db.load_system_fonts();
+    let mut db = system_fonts().as_ref().clone();
     for path in &options.font_files {
         let bytes = std::fs::read(path).map_err(|err| PngError::FontFile {
             path: path.clone(),
@@ -271,14 +279,7 @@ fn target_size(width: f32, height: f32, scale: f32) -> Result<(u32, u32), PngErr
     {
         return Err(PngError::InvalidScale);
     }
-    if scaled_width >= u32::MAX as f32 || scaled_height >= u32::MAX as f32 {
-        return Err(PngError::TooLarge {
-            width: u32::MAX,
-            height: u32::MAX,
-            pixels: u64::MAX,
-        });
-    }
-
+    // Float-to-integer casts saturate each dimension independently.
     let width = scaled_width as u32;
     let height = scaled_height as u32;
     let pixels = u64::from(width) * u64::from(height);
@@ -304,13 +305,13 @@ impl RenderedDiagram {
     /// [`Self::to_png`] with extra font files, for hosts whose system has no font for the
     /// diagram's labels.
     pub fn to_png_with(&self, scale: f32, options: &PngOptions) -> Result<Vec<u8>, PngError> {
+        let (width, height) = target_size(self.width(), self.height(), scale)?;
         // Fail loudly: resvg would ignore `var()` / `color-mix()` and silently emit a chart
         // with missing fills instead of an error. Inspect only style blocks and attributes so
         // literal label text like `var(--bg)` inside `<text>` never triggers a false positive.
-        if svg_uses_css_variables(&self.svg) {
+        if svg_uses_css_variables(self.svg()) {
             return Err(PngError::CssVariables);
         }
-        let (width, height) = target_size(self.width, self.height, scale)?;
 
         // A resolver built from extra fonts lives for this call; without extras the cached
         // system resolver is reused.
@@ -326,7 +327,7 @@ impl RenderedDiagram {
             font: fonts,
             ..Default::default()
         };
-        let tree = usvg::Tree::from_str(&self.svg, &usvg::Options::default(), &resolvers)
+        let tree = usvg::Tree::from_str(self.svg(), &usvg::Options::default(), &resolvers)
             .map_err(|err| PngError::InvalidSvg(err.to_string()))?;
 
         let mut pixmap = tiny_skia::Pixmap::new(width, height).ok_or(PngError::Allocation)?;
@@ -347,7 +348,7 @@ impl RenderedDiagram {
     /// the case in containers with no CJK font, where labels come out as boxes. Glyph coverage
     /// inside a face that does exist is not checked.
     pub fn missing_font_families(&self, options: &PngOptions) -> Vec<String> {
-        let stacks = requested_font_stacks(&self.svg);
+        let stacks = requested_font_stacks(self.svg());
         if stacks.is_empty() {
             return Vec::new();
         }
@@ -362,18 +363,10 @@ impl RenderedDiagram {
             })
         };
 
-        let db = match database(options) {
-            Ok(Some(db)) => db,
-            // Extra font files that cannot be read are `to_png_with`'s error to report; ask the
-            // system fonts here so the answer stays useful.
-            Ok(None) | Err(_) => {
-                let mut db = usvg::fontdb::Database::new();
-                db.load_system_fonts();
-                db
-            }
-        };
+        let custom = database(options).ok().flatten();
+        let db = custom.as_ref().unwrap_or_else(|| system_fonts().as_ref());
         let mut missing: Vec<String> = Vec::new();
-        for stack in stacks.into_iter().filter(|stack| !query(&db, stack)) {
+        for stack in stacks.into_iter().filter(|stack| !query(db, stack)) {
             for family in stack {
                 if !missing.contains(&family) {
                     missing.push(family);
@@ -389,16 +382,19 @@ mod tests {
     use super::*;
 
     fn diagram(width: f32, height: f32, svg: &str) -> RenderedDiagram {
-        RenderedDiagram {
-            svg: svg.to_owned(),
-            data_uri: String::new(),
-            width,
-            height,
-        }
+        RenderedDiagram::new(svg, width, height).expect("valid test diagram")
     }
 
     #[test]
     fn the_raster_follows_the_scale() {
+        assert_eq!(
+            target_size(5e9, 2., 1.),
+            Err(PngError::TooLarge {
+                width: u32::MAX,
+                height: 2,
+                pixels: 2 * u64::from(u32::MAX)
+            })
+        );
         assert_eq!(target_size(100.0, 50.0, 1.0).unwrap(), (100, 50));
         assert_eq!(target_size(100.0, 50.0, 1.5).unwrap(), (150, 75));
         assert_eq!(target_size(100.0, 50.0, 2.0).unwrap(), (200, 100));
@@ -519,7 +515,7 @@ mod tests {
         }
         // And it is refused through the public entry point too, without touching the SVG.
         assert!(matches!(
-            diagram(5000.0, 4000.0, "<svg/>").to_png(1.0),
+            diagram(5000.0, 4000.0, r#"<svg fill="var(--bg)"/>"#).to_png(1.0),
             Err(PngError::TooLarge { .. })
         ));
     }

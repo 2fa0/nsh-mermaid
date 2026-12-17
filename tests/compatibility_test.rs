@@ -295,19 +295,19 @@ fn every_sample_renders_to_svg() {
         let diagram = render_mermaid_uncached(sample.source, &options)
             .unwrap_or_else(|err| panic!("{} failed to render: {err}", sample.id));
         assert!(
-            diagram.svg.contains("<svg"),
+            diagram.svg().contains("<svg"),
             "{} produces SVG markup",
             sample.id
         );
         assert!(
-            diagram.svg.contains("<text")
-                || diagram.svg.contains("<path")
-                || diagram.svg.contains("<rect"),
+            diagram.svg().contains("<text")
+                || diagram.svg().contains("<path")
+                || diagram.svg().contains("<rect"),
             "{} draws something",
             sample.id
         );
         assert!(
-            diagram.width > 0.0 && diagram.height > 0.0,
+            diagram.width() > 0.0 && diagram.height() > 0.0,
             "{} has a measurable size",
             sample.id
         );
@@ -357,7 +357,7 @@ fn print_matrix() {
         let svg = render_mermaid_uncached(sample.source, &options)
             .ok()
             .is_some_and(|diagram| {
-                diagram.width > 0.0 && diagram.height > 0.0 && diagram.svg.contains("<svg")
+                diagram.width() > 0.0 && diagram.height() > 0.0 && diagram.svg().contains("<svg")
             });
         let terminal = render_mermaid_ascii(sample.source, &AsciiRenderOptions::default()).is_ok();
         let mark = |ok: bool| if ok { "✅" } else { "❌" };

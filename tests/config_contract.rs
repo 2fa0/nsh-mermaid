@@ -78,10 +78,10 @@ fn the_same_palette_reaches_rendering_and_the_terminal() {
     let source = "flowchart LR\n  A --> B";
     let component_svg = render_mermaid(source, &component_options).expect("renders");
     let builder_svg = render_mermaid(source, &builder_options).expect("renders");
-    assert_eq!(component_svg.svg, builder_svg.svg);
+    assert_eq!(component_svg.svg(), builder_svg.svg());
     assert_eq!(
-        (component_svg.width, component_svg.height),
-        (builder_svg.width, builder_svg.height)
+        (component_svg.width(), component_svg.height()),
+        (builder_svg.width(), builder_svg.height())
     );
 
     // The terminal renderer takes the same palette through the same preset.
@@ -120,12 +120,12 @@ fn css_vars_mode_replaces_hex_with_variables_for_every_family() {
     )
     .expect("css-vars render");
 
-    assert!(!hex.svg.contains("var(--"));
-    assert!(vars.svg.contains("--bg:#1a1b26"), "{}", vars.svg);
-    assert!(vars.svg.contains("var(--_text)"), "{}", vars.svg);
-    assert!(vars.svg.contains("color-mix(in srgb"), "{}", vars.svg);
+    assert!(!hex.svg().contains("var(--"));
+    assert!(vars.svg().contains("--bg:#1a1b26"), "{}", vars.svg());
+    assert!(vars.svg().contains("var(--_text)"), "{}", vars.svg());
+    assert!(vars.svg().contains("color-mix(in srgb"), "{}", vars.svg());
     // Same geometry: only the paint changes.
-    assert_eq!((hex.width, hex.height), (vars.width, vars.height));
+    assert_eq!((hex.width(), hex.height()), (vars.width(), vars.height()));
 }
 
 /// Interactive mode is an SVG concern only; the terminal renderer never sees it.
@@ -139,8 +139,8 @@ fn interactive_mode_only_changes_native_xy_charts() {
         &RenderOptions::with_theme(MermaidTheme::ZincLight).interactive(true),
     )
     .expect("chart renders");
-    assert!(!plain.svg.contains("xychart-bar-group"));
-    assert!(interactive.svg.contains("xychart-bar-group"));
+    assert!(!plain.svg().contains("xychart-bar-group"));
+    assert!(interactive.svg().contains("xychart-bar-group"));
 
     let flowchart = "flowchart LR\n  A --> B";
     let plain = render_mermaid(
@@ -153,7 +153,7 @@ fn interactive_mode_only_changes_native_xy_charts() {
         &RenderOptions::with_theme(MermaidTheme::ZincLight).interactive(true),
     )
     .expect("flowchart renders");
-    assert_eq!(plain.svg, interactive.svg);
+    assert_eq!(plain.svg(), interactive.svg());
 }
 
 #[test]
@@ -165,16 +165,16 @@ fn css_vars_mode_omits_unset_enrichment_vars_and_preserves_label_hex() {
     )
     .expect("css-vars render");
     assert!(
-        vars.svg.contains("--bg:#18181b;--fg:#fafafa"),
+        vars.svg().contains("--bg:#18181b;--fg:#fafafa"),
         "{}",
-        vars.svg
+        vars.svg()
     );
-    assert!(!vars.svg.contains("--surface:"), "{}", vars.svg);
-    assert!(!vars.svg.contains("--border:"), "{}", vars.svg);
+    assert!(!vars.svg().contains("--surface:"), "{}", vars.svg());
+    assert!(!vars.svg().contains("--border:"), "{}", vars.svg());
     assert!(
-        vars.svg.contains("#18181b"),
+        vars.svg().contains("#18181b"),
         "label hex must stay intact: {}",
-        vars.svg
+        vars.svg()
     );
 }
 
@@ -184,9 +184,9 @@ fn entity_escaped_xychart_still_uses_native_pipeline() {
     let diagram = render_mermaid(source, &RenderOptions::with_theme(MermaidTheme::TokyoNight))
         .expect("SVG renders");
     assert!(
-        diagram.svg.contains("data-xychart-colors"),
+        diagram.svg().contains("data-xychart-colors"),
         "{}",
-        diagram.svg
+        diagram.svg()
     );
 
     let ascii =

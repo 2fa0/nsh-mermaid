@@ -56,11 +56,11 @@ fn a_transparent_render_drops_the_chart_canvas_too() {
         )
         .expect("opaque render");
         assert!(
-            opaque.svg.contains(r#"class="background""#),
+            opaque.svg().contains(r#"class="background""#),
             "{theme:?} keeps the chart canvas when opaque"
         );
         assert!(
-            opaque.svg.contains("data-nsh-backdrop"),
+            opaque.svg().contains("data-nsh-backdrop"),
             "{theme:?} has our own backdrop too"
         );
 
@@ -72,20 +72,24 @@ fn a_transparent_render_drops_the_chart_canvas_too() {
         )
         .expect("transparent render");
         assert!(
-            !transparent.svg.contains(r#"class="background""#),
+            !transparent.svg().contains(r#"class="background""#),
             "{theme:?}: a transparent render must not keep the chart canvas: {}",
-            transparent.svg
+            transparent.svg()
         );
-        assert!(!transparent.svg.contains("data-nsh-backdrop"));
-        assert!(!transparent.svg.contains(r#"fill="white""#));
+        assert!(!transparent.svg().contains("data-nsh-backdrop"));
+        assert!(!transparent.svg().contains(r#"fill="white""#));
 
         // The native chart never draws a canvas of its own in the first place.
         let native =
             render_mermaid_uncached(source, &RenderOptions::with_theme(theme).transparent(true))
                 .expect("native transparent render");
-        assert!(!native.svg.contains(r#"class="background""#));
-        assert!(!native.svg.contains("data-nsh-backdrop"));
-        assert!(native.svg.contains("data-xychart-colors"), "{}", native.svg);
+        assert!(!native.svg().contains(r#"class="background""#));
+        assert!(!native.svg().contains("data-nsh-backdrop"));
+        assert!(
+            native.svg().contains("data-xychart-colors"),
+            "{}",
+            native.svg()
+        );
     }
 }
 
@@ -105,13 +109,13 @@ fn canvas_padding_scales_dimensions_and_handles_transparent_mode() {
     .expect("large padding render");
 
     assert!(
-        (large.width - small.width - 112.0).abs() < 0.5,
+        (large.width() - small.width() - 112.0).abs() < 0.5,
         "expected +112px width difference (2 * (64 - 8)), got {} vs {}",
-        large.width,
-        small.width
+        large.width(),
+        small.width()
     );
     assert!(
-        (large.height - small.height - 112.0).abs() < 0.5,
+        (large.height() - small.height() - 112.0).abs() < 0.5,
         "expected +112px height difference"
     );
 
@@ -121,7 +125,7 @@ fn canvas_padding_scales_dimensions_and_handles_transparent_mode() {
     )
     .expect("transparent render");
     assert!(
-        !transparent.svg.contains(r##"fill="#1a1b26"/>"##),
+        !transparent.svg().contains(r##"fill="#1a1b26"/>"##),
         "transparent mode must omit solid backdrop rect"
     );
 
@@ -186,7 +190,7 @@ fn cache_separates_every_render_option_and_evicts_at_capacity() {
 
     for opts in &variants {
         let out = render_mermaid(src, opts).expect("variant should render");
-        assert!(out.svg.contains("<svg"));
+        assert!(out.svg().contains("<svg"));
     }
     assert_eq!(render_cache_len(), 1 + variants.len());
 
@@ -230,7 +234,8 @@ fn cache_separates_an_unset_padding_from_an_explicit_zero_for_native_charts() {
             "a second request with different padding must not hit the first entry"
         );
         assert_ne!(
-            cached_first.width, cached_second.width,
+            cached_first.width(),
+            cached_second.width(),
             "an unset padding and an explicit zero produce different canvases"
         );
     }
@@ -254,7 +259,8 @@ fn cache_separates_light_and_dark_resolved_themes_and_shares_headless_auto_with_
     let dark = render_mermaid(src, &dark_opts).expect("dark render");
 
     assert_ne!(
-        light.data_uri, dark.data_uri,
+        light.to_data_uri(),
+        dark.to_data_uri(),
         "light and dark renders of the same source must produce distinct data URIs"
     );
     assert_eq!(render_cache_len(), 2);
@@ -302,7 +308,7 @@ fn opaque_canvas_uses_css_colors_and_falls_back_for_source_presets() {
     let options = RenderOptions::with_theme(MermaidTheme::TokyoNight).transparent(false);
     for (source, color) in [(&rgb, "#28323c"), (&forest, "#ffffff")] {
         let out = render_mermaid_uncached(source, &options).unwrap();
-        let backdrop = out.svg.split_once("<rect data-nsh-backdrop").unwrap().1;
+        let backdrop = out.svg().split_once("<rect data-nsh-backdrop").unwrap().1;
         assert!(
             backdrop
                 .split_once('>')
@@ -312,7 +318,7 @@ fn opaque_canvas_uses_css_colors_and_falls_back_for_source_presets() {
         );
 
         let out = render_mermaid_uncached(source, &options.clone().transparent(true)).unwrap();
-        assert!(!out.svg.contains("data-nsh-backdrop"));
+        assert!(!out.svg().contains("data-nsh-backdrop"));
     }
 }
 
@@ -328,17 +334,19 @@ fn mode_switches_do_not_share_cache_entries() {
     let native = render_mermaid(source, &base).expect("native render");
     let merman =
         render_mermaid(source, &base.clone().xychart_native(false)).expect("merman render");
-    assert_ne!(native.svg, merman.svg);
+    assert_ne!(native.svg(), merman.svg());
     // A second lookup of each still returns its own variant.
     assert_eq!(
-        render_mermaid(source, &base).expect("native cache hit").svg,
-        native.svg
+        render_mermaid(source, &base)
+            .expect("native cache hit")
+            .svg(),
+        native.svg()
     );
     assert_eq!(
         render_mermaid(source, &base.clone().xychart_native(false))
             .expect("merman cache hit")
-            .svg,
-        merman.svg
+            .svg(),
+        merman.svg()
     );
 
     let resolved = render_mermaid(source, &base).expect("resolved render");
@@ -347,23 +355,23 @@ fn mode_switches_do_not_share_cache_entries() {
         &base.clone().color_mode(nsh_mermaid::SvgColorMode::CssVars),
     )
     .expect("css-vars render");
-    assert!(css.svg.contains("var(--"));
-    assert!(!resolved.svg.contains("var(--"));
+    assert!(css.svg().contains("var(--"));
+    assert!(!resolved.svg().contains("var(--"));
     assert_eq!(
         render_mermaid(source, &base)
             .expect("resolved cache hit")
-            .svg,
-        resolved.svg
+            .svg(),
+        resolved.svg()
     );
 
     let interactive =
         render_mermaid(source, &base.clone().interactive(true)).expect("interactive render");
-    assert_ne!(interactive.svg, resolved.svg);
+    assert_ne!(interactive.svg(), resolved.svg());
     assert_eq!(
         render_mermaid(source, &base.clone().interactive(true))
             .expect("interactive cache hit")
-            .svg,
-        interactive.svg
+            .svg(),
+        interactive.svg()
     );
     nsh_mermaid::clear_render_cache();
 }

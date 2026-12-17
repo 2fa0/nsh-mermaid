@@ -15,7 +15,8 @@ fn reskinned(source: &str) -> String {
         RenderOptions::with_theme(MermaidTheme::ZincDark).color_mode(SvgColorMode::CssVars);
     render_mermaid_uncached(source, &options)
         .expect("diagram renders")
-        .svg
+        .svg()
+        .to_owned()
 }
 
 /// Expected upstream values: (name, bg, fg, line, accent, muted).

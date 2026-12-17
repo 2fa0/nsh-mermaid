@@ -11,7 +11,8 @@ use nsh_mermaid::{
 fn svg(source: &str, options: &RenderOptions) -> String {
     render_mermaid_uncached(source, options)
         .unwrap_or_else(|err| panic!("{source} should render: {err}"))
-        .svg
+        .svg()
+        .to_owned()
 }
 
 /// §1: at 1e16 a 0.5 step cannot advance the value, so the tick loop never ended and the process
@@ -67,13 +68,13 @@ fn an_explicit_font_size_reaches_native_chart_labels() {
     )
     .expect("large size renders");
 
-    assert!(large.svg.contains("font-size=\"42\""), "{}", large.svg);
+    assert!(large.svg().contains("font-size=\"42\""), "{}", large.svg());
     assert!(
-        large.svg.contains("font-size=\"54\""),
+        large.svg().contains("font-size=\"54\""),
         "the title scales too"
     );
     // The axis labels the reader sees are the ones drawn at 42, not at 14.
-    let (before_label, _) = large.svg.split_once(">A</text>").expect("A label");
+    let (before_label, _) = large.svg().split_once(">A</text>").expect("A label");
     assert!(
         before_label
             .rsplit_once("<text ")
@@ -81,15 +82,15 @@ fn an_explicit_font_size_reaches_native_chart_labels() {
             .1
             .contains("font-size=\"42\""),
         "{}",
-        large.svg
+        large.svg()
     );
     assert!(
-        large.height > small.height && large.width > small.width,
+        large.height() > small.height() && large.width() > small.width(),
         "reserved space grows with the glyphs: {}x{} vs {}x{}",
-        large.width,
-        large.height,
-        small.width,
-        small.height
+        large.width(),
+        large.height(),
+        small.width(),
+        small.height()
     );
 }
 

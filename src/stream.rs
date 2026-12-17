@@ -192,12 +192,10 @@ mod tests {
     use super::*;
 
     fn diagram(width: f32) -> Arc<RenderedDiagram> {
-        Arc::new(RenderedDiagram {
-            svg: format!("<svg width=\"{width}\"/>"),
-            data_uri: format!("data:image/svg+xml;base64,{width}"),
-            width,
-            height: width / 2.0,
-        })
+        Arc::new(
+            RenderedDiagram::new(format!("<svg width=\"{width}\"/>"), width, width / 2.0)
+                .expect("valid test diagram"),
+        )
     }
 
     fn commit(code: &str, stream_id: Option<&str>, streaming: bool) -> Commit {

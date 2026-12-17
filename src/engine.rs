@@ -1,5 +1,5 @@
 //! Thin, readable Mermaid rendering pipeline backed by Merman:
-//! `cache lookup -> source parsing with theme defaults -> merman SVG -> canvas polish -> style overrides -> base64 data URI`.
+//! `cache lookup -> source parsing with theme defaults -> merman SVG -> canvas polish -> style overrides`.
 
 use std::sync::{Arc, OnceLock};
 
@@ -26,16 +26,59 @@ use crate::theme::{DiagramColors, ResolvedPalette};
 use crate::xychart::{XychartOutcome, render_xychart_svg_controlled};
 
 /// Output of a headless Mermaid-to-SVG render.
+///
+/// The SVG payload is shared behind an [`Arc`], so cloning a `RenderedDiagram` (or hitting the
+/// cache through [`render_mermaid`]) bumps a reference count without copying the SVG bytes.
+/// Base64 `data:` URIs are encoded on demand via [`Self::to_data_uri`] instead of being retained
+/// in the render cache.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderedDiagram {
+    svg: Arc<String>,
+    width: f32,
+    height: f32,
+}
+
+impl RenderedDiagram {
+    /// Creates a validated [`RenderedDiagram`] from raw SVG markup and natural dimensions.
+    ///
+    /// Rejects non-finite (`NaN`, `±inf`) or non-positive (`<= 0.0`) dimensions.
+    pub fn new(svg: impl Into<String>, width: f32, height: f32) -> Result<Self, RenderError> {
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return Err(RenderError::Engine(format!(
+                "RenderedDiagram requires finite positive dimensions, got {width}×{height}"
+            )));
+        }
+        Ok(Self {
+            svg: Arc::new(svg.into()),
+            width,
+            height,
+        })
+    }
+
     /// Raw SVG markup produced by Merman (with optional canvas padding, backdrop, and style overrides).
-    pub svg: String,
-    /// Base64-encoded `data:image/svg+xml;base64,...` URI suitable for NSH `<Image>`.
-    pub data_uri: String,
+    pub fn svg(&self) -> &str {
+        self.svg.as_str()
+    }
+
+    /// Shared handle to the raw SVG markup; cloning shares the underlying buffer without copying.
+    pub fn svg_shared(&self) -> Arc<String> {
+        Arc::clone(&self.svg)
+    }
+
     /// Natural width in logical points extracted from the SVG `viewBox` or `width` attribute.
-    pub width: f32,
+    pub fn width(&self) -> f32 {
+        self.width
+    }
+
     /// Natural height in logical points extracted from the SVG `viewBox` or `height` attribute.
-    pub height: f32,
+    pub fn height(&self) -> f32 {
+        self.height
+    }
+
+    /// Encodes the SVG markup as a base64 `data:image/svg+xml;base64,...` URI on demand.
+    pub fn to_data_uri(&self) -> String {
+        encode_svg_data_uri(&self.svg)
+    }
 }
 
 pub(crate) fn effective_max_edges(max_edges: Option<usize>) -> u64 {
@@ -58,11 +101,11 @@ pub(crate) fn renderer() -> &'static Renderer {
     })
 }
 
-/// Renders Mermaid source to SVG and a base64 `data:` URI using full [`RenderOptions`]
-/// and the in-memory LRU cache.
+/// Renders Mermaid source to SVG using full [`RenderOptions`] and the in-memory LRU cache.
 ///
 /// The source is admitted against [`RenderOptions::limits`] first, then the cache is consulted;
-/// a cache hit is subject to the same SVG size ceiling as a fresh render.
+/// a cache hit is subject to the same SVG size ceiling as a fresh render. The returned
+/// [`RenderedDiagram`] shares its SVG buffer with the cache entry without copying it.
 pub fn render_mermaid(
     source: &str,
     options: &RenderOptions,
@@ -72,9 +115,8 @@ pub fn render_mermaid(
 
 /// [`render_mermaid`], handing back the cache's own handle.
 ///
-/// A hit copies no SVG, no base64 URI and no source: the returned [`Arc`] points at the entry.
-/// Callers that keep a diagram around (a view, a worker) should hold this instead of the
-/// owned [`RenderedDiagram`].
+/// A hit copies no SVG and no source: the returned [`Arc`] points at the cached entry.
+/// Callers that keep a diagram around (a view, a worker) can hold this handle directly.
 pub fn render_mermaid_shared(
     source: &str,
     options: &RenderOptions,
@@ -315,14 +357,8 @@ pub fn render_mermaid_uncached_controlled(
     }
     let svg = apply_svg_styles(&svg, &style);
     check_svg_size(&svg, &options.limits)?;
-    let data_uri = encode_svg_data_uri(&svg);
 
-    Ok(RenderedDiagram {
-        svg,
-        data_uri,
-        width,
-        height,
-    })
+    RenderedDiagram::new(svg, width, height)
 }
 
 /// The palette a native XY chart paints with: the active theme's, or a neutral fallback for
@@ -364,13 +400,7 @@ fn finish_native_chart_svg(
     style.font_size = None;
     let svg = apply_svg_styles(&svg, &style);
     check_svg_size(&svg, &options.limits)?;
-    let data_uri = encode_svg_data_uri(&svg);
-    Ok(RenderedDiagram {
-        svg,
-        data_uri,
-        width,
-        height,
-    })
+    RenderedDiagram::new(svg, width, height)
 }
 
 fn opaque_background(color: Option<&str>, fallback: &str) -> String {
@@ -430,9 +460,9 @@ pub(crate) fn check_source_size(source: &str, limits: &RenderLimits) -> Result<(
 }
 
 fn check_cached_output(hit: &RenderedDiagram, limits: &RenderLimits) -> Result<(), RenderError> {
-    check_svg_size(&hit.svg, limits)?;
-    check_canvas(hit.width, hit.height, limits)?;
-    check_nodes(&hit.svg, limits)
+    check_svg_size(hit.svg(), limits)?;
+    check_canvas(hit.width(), hit.height(), limits)?;
+    check_nodes(hit.svg(), limits)
 }
 
 /// Refuses an SVG larger than the caller's ceiling before it is base64-encoded.

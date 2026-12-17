@@ -11,7 +11,7 @@ use nsh_mermaid::{MermaidTheme, RenderOptions, render_mermaid_uncached};
 fn render(theme: MermaidTheme, source: &str) -> String {
     render_mermaid_uncached(source, &RenderOptions::with_theme(theme).transparent(true))
         .unwrap_or_else(|error| panic!("render failed: {error}"))
-        .svg
+        .svg()
         .to_ascii_lowercase()
 }
 

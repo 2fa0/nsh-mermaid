@@ -52,8 +52,8 @@ fn a_transparent_diagram_keeps_transparent_corners() {
     let png = diagram.to_png(1.0).expect("PNG is produced");
     let decoded = decode(&png);
 
-    assert_eq!(decoded.width, diagram.width.ceil() as u32);
-    assert_eq!(decoded.height, diagram.height.ceil() as u32);
+    assert_eq!(decoded.width, diagram.width().ceil() as u32);
+    assert_eq!(decoded.height, diagram.height().ceil() as u32);
     assert_eq!(decoded.pixel(0, 0)[3], 0, "the corner stays transparent");
 
     let drawn = (0..decoded.height)
@@ -76,8 +76,8 @@ fn scale_multiplies_both_dimensions() {
     let diagram = render("flowchart LR\n  A[Start] --> B[Done]", true);
     for (scale, factor) in [(1.0, 1.0), (1.5, 1.5), (2.0, 2.0)] {
         let decoded = decode(&diagram.to_png(scale).expect("PNG is produced"));
-        assert_eq!(decoded.width, (diagram.width * factor).ceil() as u32);
-        assert_eq!(decoded.height, (diagram.height * factor).ceil() as u32);
+        assert_eq!(decoded.width, (diagram.width() * factor).ceil() as u32);
+        assert_eq!(decoded.height, (diagram.height() * factor).ceil() as u32);
     }
 }
 
@@ -118,8 +118,8 @@ fn chinese_glyphs_are_actually_drawn() {
     let first = render("flowchart LR\n  A[开始] --> B[完成]", true);
     let second = render("flowchart LR\n  A[甲乙] --> B[完成]", true);
     assert_eq!(
-        (first.width, first.height),
-        (second.width, second.height),
+        (first.width(), first.height()),
+        (second.width(), second.height()),
         "the two sources must keep the same layout for the comparison to mean anything"
     );
 
@@ -146,15 +146,15 @@ fn a_native_xy_chart_rasterizes_with_its_series_colors() {
     let source = "xychart-beta\n  title \"Revenue\"\n  x-axis [Q1, Q2, Q3]\n  y-axis 0 --> 100\n  bar [30, 60, 90]\n  line [45, 55, 95]";
     let diagram = render(source, false);
     assert!(
-        diagram.svg.contains("data-xychart-colors"),
+        diagram.svg().contains("data-xychart-colors"),
         "{}",
-        diagram.svg
+        diagram.svg()
     );
 
     for scale in [1.0, 2.0] {
         let png = diagram.to_png(scale).expect("native XY chart rasterizes");
         let decoded = decode(&png);
-        assert_eq!(decoded.width, (diagram.width * scale).ceil() as u32);
+        assert_eq!(decoded.width, (diagram.width() * scale).ceil() as u32);
         assert_eq!(decoded.pixel(0, 0)[3], 255, "the canvas is opaque");
 
         let mut distinct = std::collections::HashSet::new();
@@ -176,8 +176,8 @@ fn a_native_xy_chart_rasterizes_with_its_series_colors() {
 fn a_native_xy_chart_keeps_cjk_labels() {
     let source = "xychart-beta\n  title \"月度活跃\"\n  x-axis [一月, 二月]\n  y-axis \"万人\" 0 --> 50\n  bar [12, 41]";
     let diagram = render(source, false);
-    assert!(diagram.svg.contains("月度活跃"));
-    assert!(diagram.svg.contains("一月"));
+    assert!(diagram.svg().contains("月度活跃"));
+    assert!(diagram.svg().contains("一月"));
     let png = diagram.to_png(1.0).expect("PNG is produced");
     assert!(!decode(&png).rgba.is_empty());
 }
@@ -190,7 +190,7 @@ fn png_export_refuses_css_variable_output() {
         .color_mode(nsh_mermaid::SvgColorMode::CssVars);
     let diagram = render_mermaid_uncached("xychart-beta\n  x-axis [a, b]\n  bar [1, 2]", &options)
         .expect("diagram renders");
-    assert!(diagram.svg.contains("var(--"));
+    assert!(diagram.svg().contains("var(--"));
     assert_eq!(diagram.to_png(1.0).unwrap_err(), PngError::CssVariables);
 }
 
@@ -204,13 +204,13 @@ fn interactive_tooltips_do_not_leak_into_a_png() {
         &options,
     )
     .expect("interactive chart renders");
-    let tooltip_elements = diagram.svg.matches("class=\"xychart-tip").count();
+    let tooltip_elements = diagram.svg().matches("class=\"xychart-tip").count();
     assert!(tooltip_elements > 0);
     assert_eq!(
         tooltip_elements,
-        diagram.svg.matches("opacity=\"0\"").count(),
+        diagram.svg().matches("opacity=\"0\"").count(),
         "every tooltip element must stay hidden when CSS is ignored: {}",
-        diagram.svg
+        diagram.svg()
     );
     let png = diagram
         .to_png(1.0)
@@ -229,7 +229,7 @@ fn a_single_point_series_leaves_a_marker_in_the_png() {
     // The dot grid also emits `<circle>`, with r="1.5"; a data marker is r="5" and carries its
     // value. Picking the first circle sampled graph paper and proved nothing.
     let marker = diagram
-        .svg
+        .svg()
         .split("<circle ")
         .find(|chunk| chunk.contains("r=\"5\"") && chunk.contains("data-value="))
         .expect("the lone point keeps a data marker");
@@ -250,7 +250,7 @@ fn a_single_point_series_leaves_a_marker_in_the_png() {
 
     // The padded viewBox tells us where chart-local (0,0) landed in the raster.
     let viewbox = diagram
-        .svg
+        .svg()
         .split_once("viewBox=\"")
         .map(|(_, rest)| rest.split('"').next().unwrap_or_default())
         .expect("a viewBox");
@@ -281,7 +281,7 @@ fn a_native_xy_chart_at_a_large_font_size_still_rasterizes() {
         &options,
     )
     .expect("large-font chart renders");
-    assert!(diagram.svg.contains("font-size=\"42\""));
+    assert!(diagram.svg().contains("font-size=\"42\""));
     let png = diagram.to_png(1.0).expect("large-font chart rasterizes");
     assert!(!decode(&png).rgba.is_empty());
 }
@@ -290,7 +290,7 @@ fn a_native_xy_chart_at_a_large_font_size_still_rasterizes() {
 fn resolved_diagram_with_css_text_in_labels_still_exports_png() {
     let source = "flowchart LR\n  A[\"var(--bg)\"] --> B[\"color-mix(in srgb, red, blue)\"]";
     let diagram = render(source, false);
-    assert!(diagram.svg.contains("var(--bg)"));
+    assert!(diagram.svg().contains("var(--bg)"));
     let png = diagram
         .to_png(1.0)
         .expect("Resolved diagram with CSS text in labels must export PNG");

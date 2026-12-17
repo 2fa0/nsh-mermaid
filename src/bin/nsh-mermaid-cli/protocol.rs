@@ -6,20 +6,25 @@ use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use nsh_mermaid::{
-    MermaidTheme, RenderError, RenderOptionOverrides, RenderOptions, SvgColorMode, diagnose,
-    from_shiki_theme_json, render_mermaid,
+    MermaidTheme, OperationControl, RenderError, RenderOptionOverrides, RenderOptions,
+    SvgColorMode, diagnose_with_control, from_shiki_theme_json, render_mermaid_shared_controlled,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+
+fn present_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Box<RawValue>>, D::Error> {
+    Box::<RawValue>::deserialize(d).map(Some)
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderRequestJson {
     /// Echoed back exactly as it arrived: kept as raw JSON so a 64-bit identifier is never
     /// rounded through a float, and a string stays a string.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_id")]
     pub id: Option<Box<RawValue>>,
     pub code: String,
+    pub budget: Option<String>,
     #[serde(default)]
     pub theme: Option<String>,
     /// Ask for machine-readable failures: an unknown theme is an error instead of silently
@@ -92,13 +97,13 @@ pub struct RenderResponseJson {
 }
 
 impl RenderResponseJson {
-    fn success(id: Option<Box<RawValue>>, diagram: nsh_mermaid::RenderedDiagram) -> Self {
+    fn success(id: Option<Box<RawValue>>, diagram: &nsh_mermaid::RenderedDiagram) -> Self {
         Self {
             id,
             ok: true,
-            data_uri: Some(diagram.data_uri),
-            width: Some(diagram.width),
-            height: Some(diagram.height),
+            data_uri: Some(diagram.to_data_uri()),
+            width: Some(diagram.width()),
+            height: Some(diagram.height()),
             error: None,
             error_code: None,
             line: None,
@@ -139,7 +144,11 @@ impl RenderResponseJson {
 }
 
 /// The error code and position a strict request gets for a failed render.
-fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>, Option<u32>) {
+fn strict_failure(
+    code: &str,
+    err: &RenderError,
+    control: &OperationControl,
+) -> (Option<String>, Option<u32>, Option<u32>) {
     let named = |name: &str| Some(name.to_string());
     match err {
         RenderError::EmptySource => (named("empty_source"), None, None),
@@ -153,7 +162,7 @@ fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>
         RenderError::QueueFull { .. } | RenderError::QueueTimeout { .. } => {
             (named("queue_busy"), None, None)
         }
-        RenderError::Engine(_) => match diagnose(code) {
+        RenderError::Engine(_) => match diagnose_with_control(code, control) {
             Some(diagnostic) => (
                 diagnostic.code.or_else(|| named("render_error")),
                 diagnostic.line,
@@ -169,7 +178,41 @@ fn strict_failure(code: &str, err: &RenderError) -> (Option<String>, Option<u32>
 
 /// Renders one decoded request into one response.
 pub fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
+    isolate_request(req, process_request)
+}
+
+fn isolate_request(
+    req: RenderRequestJson,
+    process: impl FnOnce(RenderRequestJson) -> RenderResponseJson,
+) -> RenderResponseJson {
+    let id = req.id.clone();
+    let strict = req.strict.unwrap_or(false);
+    catch_unwind(AssertUnwindSafe(|| process(req))).unwrap_or_else(|_| {
+        RenderResponseJson::failure(
+            id,
+            "Mermaid renderer panicked while processing diagram".into(),
+            strict.then(|| "renderer_panic".into()),
+            None,
+            None,
+        )
+    })
+}
+
+fn process_request(req: RenderRequestJson) -> RenderResponseJson {
     let id = req.id;
+    let budget = match super::args::parse_budget(req.budget.as_deref().unwrap_or("default")) {
+        Ok(budget) => budget,
+        Err(message) => {
+            return RenderResponseJson::failure(
+                id,
+                message,
+                Some("invalid_budget".into()),
+                None,
+                None,
+            );
+        }
+    };
+    let control = OperationControl::new().with_deadline(super::args::RENDER_TIMEOUT);
     let strict = req.strict.unwrap_or(false);
 
     let theme = match req.theme.as_deref() {
@@ -190,7 +233,7 @@ pub fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
         None => MermaidTheme::Default,
     };
     let mut options = RenderOptions::with_theme(theme)
-        .timeout(Some(super::args::RENDER_TIMEOUT))
+        .limits(super::args::limits(budget))
         .transparent(req.transparent.unwrap_or(false))
         .interactive(req.interactive.unwrap_or(false))
         .color_mode(if req.css_vars.unwrap_or(false) {
@@ -238,24 +281,16 @@ pub fn handle_request(req: RenderRequestJson) -> RenderResponseJson {
         font_size: req.font_size,
     });
 
-    let rendered = catch_unwind(AssertUnwindSafe(|| render_mermaid(&req.code, &options)));
-    match rendered {
-        Ok(Ok(diagram)) => RenderResponseJson::success(id, diagram),
-        Ok(Err(err)) => {
+    match render_mermaid_shared_controlled(&req.code, &options, &control) {
+        Ok(diagram) => RenderResponseJson::success(id, &diagram),
+        Err(err) => {
             let (error_code, line, column) = if strict {
-                strict_failure(&req.code, &err)
+                strict_failure(&req.code, &err, &control)
             } else {
                 (None, None, None)
             };
             RenderResponseJson::failure(id, err.to_string(), error_code, line, column)
         }
-        Err(_) => RenderResponseJson::failure(
-            id,
-            "Mermaid renderer panicked while processing diagram".to_string(),
-            strict.then(|| "renderer_panic".to_string()),
-            None,
-            None,
-        ),
     }
 }
 
@@ -267,8 +302,7 @@ fn write_response(out: &mut impl Write, resp: &RenderResponseJson) -> io::Result
 
 /// Upper bound on one protocol request, in bytes.
 ///
-/// Well above any real request (the renderer itself refuses sources over 128 KiB) and well
-/// below the point where one runaway line becomes a memory problem. The limit applies to the
+/// Independent of the render budget. The limit applies to the
 /// raw line, before JSON decoding, so it also bounds malformed input.
 const MAX_PROTOCOL_LINE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -341,15 +375,10 @@ pub fn run_worker() -> io::Result<()> {
         let resp = match read_bounded_line(&mut reader, MAX_PROTOCOL_LINE_BYTES)? {
             BoundedLine::Eof => break,
             BoundedLine::TooLong => request_too_large(),
-            BoundedLine::Line(line) => {
-                if line.iter().all(u8::is_ascii_whitespace) {
-                    continue;
-                }
-                match serde_json::from_slice::<RenderRequestJson>(&line) {
-                    Ok(req) => handle_request(req),
-                    Err(err) => RenderResponseJson::invalid_json(&err),
-                }
-            }
+            BoundedLine::Line(line) => match serde_json::from_slice::<RenderRequestJson>(&line) {
+                Ok(req) => handle_request(req),
+                Err(err) => RenderResponseJson::invalid_json(&err),
+            },
         };
         write_response(&mut out, &resp)?;
     }
@@ -401,6 +430,18 @@ mod tests {
         .expect("response serializes")
     }
 
+    #[test]
+    fn a_panic_before_rendering_keeps_the_id_and_worker_alive() {
+        let req = serde_json::from_str(r#"{"id":41,"code":"","strict":true}"#).unwrap();
+        let response = isolate_request(req, |_| panic!("theme processing failed"));
+        assert_eq!(response.error_code.as_deref(), Some("renderer_panic"));
+        assert_eq!(response.id.unwrap().get(), "41");
+        let next = serde_json::from_str(r#"{"id":42,"code":"flowchart LR\nA-->B"}"#).unwrap();
+        let response = handle_request(next);
+        assert!(response.ok);
+        assert_eq!(response.id.unwrap().get(), "42");
+    }
+
     /// §04 of the audit: identifiers beyond 2^53 used to be rounded to the same float, so two
     /// requests came back with one id. They are echoed verbatim now.
     #[test]
@@ -445,7 +486,8 @@ mod tests {
     #[test]
     fn strict_failure_reports_render_cancelled_without_reparsing() {
         for err in [RenderError::Timeout, RenderError::Cancelled] {
-            let (code, line, column) = strict_failure("flowchart LR\n  A[unclosed", &err);
+            let (code, line, column) =
+                strict_failure("flowchart LR\n  A[unclosed", &err, &OperationControl::new());
             assert_eq!(code.as_deref(), Some("render_cancelled"));
             assert_eq!(line, None);
             assert_eq!(column, None);

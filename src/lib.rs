@@ -10,9 +10,9 @@
 //!     "flowchart LR\n  A[输入] --> B[渲染] --> C[完成]",
 //!     &RenderOptions::default(),
 //! )?;
-//! assert!(diagram.svg.starts_with("<svg"));
-//! assert!(diagram.data_uri.starts_with("data:image/svg+xml;base64,"));
-//! assert!(diagram.width > 0.0 && diagram.height > 0.0);
+//! assert!(diagram.svg().starts_with("<svg"));
+//! assert!(diagram.to_data_uri().starts_with("data:image/svg+xml;base64,"));
+//! assert!(diagram.width() > 0.0 && diagram.height() > 0.0);
 //! # Ok::<(), nsh_mermaid::RenderError>(())
 //! ```
 //!
@@ -28,7 +28,7 @@
 //!     &RenderOptions::with_theme(MermaidTheme::TokyoNight),
 //! )?;
 //! let mono = render_mermaid("flowchart LR\n  A --> B", &RenderOptions::mono("#0a1628", "#60a5fa"))?;
-//! assert_ne!(night.svg, mono.svg);
+//! assert_ne!(night.svg(), mono.svg());
 //! # Ok::<(), nsh_mermaid::RenderError>(())
 //! ```
 //!

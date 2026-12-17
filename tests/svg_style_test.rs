@@ -40,14 +40,14 @@ fn injects_custom_css_and_typed_style_overrides() {
         .custom_css(".node rect { filter: none; }");
 
     let rendered = render_mermaid_uncached(src, &opts).expect("styled diagram should render");
-    assert!(rendered.svg.contains("<style type=\"text/css\">"));
-    assert!(rendered.svg.contains(
+    assert!(rendered.svg().contains("<style type=\"text/css\">"));
+    assert!(rendered.svg().contains(
         "path, line, polyline, polygon, rect[data-nsh-stroke], circle, ellipse { stroke-width: 2px !important; }"
     ));
-    assert!(rendered.svg.contains("font-size:14px;"));
-    assert!(rendered.svg.contains(".node rect { filter: none; }"));
-    assert!(rendered.svg.contains("rx=\"8\""));
-    assert!(rendered.svg.contains("ry=\"8\""));
+    assert!(rendered.svg().contains("font-size:14px;"));
+    assert!(rendered.svg().contains(".node rect { filter: none; }"));
+    assert!(rendered.svg().contains("rx=\"8\""));
+    assert!(rendered.svg().contains("ry=\"8\""));
 }
 
 #[test]
@@ -112,8 +112,8 @@ fn cache_separates_distinct_svg_style_overrides() {
     )
     .expect("styled render");
 
-    assert_ne!(plain.svg, custom.svg);
-    assert!(custom.svg.contains("stroke-width: 2.5px !important;"));
+    assert_ne!(plain.svg(), custom.svg());
+    assert!(custom.svg().contains("stroke-width: 2.5px !important;"));
 }
 
 #[test]
@@ -128,9 +128,9 @@ fn applies_font_size_before_layout_and_serializes_custom_css_as_xml_text() {
             .custom_css(r#"text { font-family: "A&B"; }"#),
     )
     .unwrap();
-    assert!(styled.height > base.height);
-    assert!(styled.svg.contains("font-size:42px;"));
-    assert!(styled.svg.contains(r#"font-family: "A&amp;B";"#));
+    assert!(styled.height() > base.height());
+    assert!(styled.svg().contains("font-size:42px;"));
+    assert!(styled.svg().contains(r#"font-family: "A&amp;B";"#));
 }
 
 #[test]
@@ -141,7 +141,11 @@ fn family_recoloring_preserves_the_final_backdrop_and_user_css() {
         &RenderOptions::mono("#000000", "#ffffff").custom_css("text { fill: #ffffff; }"),
     )
     .unwrap();
-    let backdrop = styled.svg.split_once("<rect data-nsh-backdrop").unwrap().1;
+    let backdrop = styled
+        .svg()
+        .split_once("<rect data-nsh-backdrop")
+        .unwrap()
+        .1;
     assert!(
         backdrop
             .split_once('>')
@@ -149,7 +153,7 @@ fn family_recoloring_preserves_the_final_backdrop_and_user_css() {
             .0
             .contains(r##"fill="#000000""##)
     );
-    assert!(styled.svg.contains("text { fill: #ffffff; }"));
+    assert!(styled.svg().contains("text { fill: #ffffff; }"));
 }
 
 #[test]
@@ -157,7 +161,7 @@ fn uses_chart_specific_label_sizes() {
     let options = RenderOptions::with_theme(MermaidTheme::TokyoNight).font_size(42.0);
     let xy = "xychart-beta\n title Test\n x-axis [A, B]\n bar [2, 3]";
     let xy = render_mermaid_uncached(xy, &options).unwrap();
-    let (before_label, _) = xy.svg.split_once(">A</text>").unwrap();
+    let (before_label, _) = xy.svg().split_once(">A</text>").unwrap();
     assert!(
         before_label
             .rsplit_once("<text ")
@@ -169,7 +173,7 @@ fn uses_chart_specific_label_sizes() {
     let gantt =
         "gantt\n title Plan\n dateFormat YYYY-MM-DD\n section Phase\n Item : 2026-12-01, 3d";
     let gantt = render_mermaid_uncached(gantt, &options).unwrap();
-    let (before_label, _) = gantt.svg.split_once(">Item </text>").unwrap();
+    let (before_label, _) = gantt.svg().split_once(">Item </text>").unwrap();
     assert!(
         before_label
             .rsplit_once("<text ")
@@ -197,7 +201,8 @@ fn uses_the_same_xy_sizes_for_layout_and_paint() {
     let opts = RenderOptions::with_theme(MermaidTheme::TokyoNight).font_size(42.0);
     for directive in directives {
         let source = format!("{directive}\n{chart}");
-        let svg = render_mermaid_uncached(&source, &opts).unwrap().svg;
+        let rendered = render_mermaid_uncached(&source, &opts).unwrap();
+        let svg = rendered.svg();
 
         for (label, size) in [("Plan", 16), ("January Report", 12), ("3", 42)] {
             let (before, _) = svg.split_once(&format!(">{label}</text>")).unwrap();

@@ -64,11 +64,11 @@ sequenceDiagram
 "#;
     let out = render_mermaid_uncached(src, &RenderOptions::with_theme(MermaidTheme::TokyoNight))
         .expect("sequence diagram should render");
-    assert!(out.svg.contains("<svg"));
-    assert!(out.svg.contains("Gateway"));
-    assert!(out.svg.contains("Postgres"));
-    assert!(out.svg.contains("200 OK"));
-    assert!(out.svg.contains(r##"fill="#1a1b26""##));
+    assert!(out.svg().contains("<svg"));
+    assert!(out.svg().contains("Gateway"));
+    assert!(out.svg().contains("Postgres"));
+    assert!(out.svg().contains("200 OK"));
+    assert!(out.svg().contains(r##"fill="#1a1b26""##));
 }
 
 #[test]
@@ -96,7 +96,7 @@ stateDiagram-v2
         "Paused",
         "Complete",
     ] {
-        assert!(out.svg.contains(label), "missing state label {label}");
+        assert!(out.svg().contains(label), "missing state label {label}");
     }
 }
 
@@ -123,9 +123,9 @@ classDiagram
 "#;
     let out = render_mermaid_svg_uncached(src, MermaidTheme::CatppuccinLatte)
         .expect("class diagram should render");
-    assert!(out.svg.contains("Renderer"));
-    assert!(out.svg.contains("MermanEngine"));
-    assert!(out.svg.contains("ThemePalette"));
+    assert!(out.svg().contains("Renderer"));
+    assert!(out.svg().contains("MermanEngine"));
+    assert!(out.svg().contains("ThemePalette"));
 }
 
 #[test]
@@ -147,9 +147,9 @@ erDiagram
 "#;
     let out = render_mermaid_svg_uncached(src, MermaidTheme::SolarizedDark)
         .expect("ER diagram should render");
-    assert!(out.svg.contains("CUSTOMER"));
-    assert!(out.svg.contains("ORDER"));
-    assert!(out.svg.contains("LINE_ITEM"));
+    assert!(out.svg().contains("CUSTOMER"));
+    assert!(out.svg().contains("ORDER"));
+    assert!(out.svg().contains("LINE_ITEM"));
 }
 
 #[test]
@@ -164,8 +164,8 @@ xychart-beta
 "#;
     let out =
         render_mermaid_svg_uncached(bar, MermaidTheme::OneDark).expect("xychart should render");
-    assert!(out.svg.contains("<svg"));
-    assert!(out.svg.contains("Quarterly Revenue"));
+    assert!(out.svg().contains("<svg"));
+    assert!(out.svg().contains("Quarterly Revenue"));
 }
 
 #[test]
@@ -192,9 +192,9 @@ fn renders_additional_merman_diagram_families() {
     for (name, src) in samples {
         let out = render_mermaid_svg_uncached(src, MermaidTheme::GithubLight)
             .unwrap_or_else(|e| panic!("diagram family {name} failed: {e}"));
-        assert!(out.svg.contains("<svg"), "{name} missing <svg>");
+        assert!(out.svg().contains("<svg"), "{name} missing <svg>");
         assert!(
-            out.width > 0.0 && out.height > 0.0,
+            out.width() > 0.0 && out.height() > 0.0,
             "{name} invalid dimensions"
         );
     }
@@ -212,14 +212,14 @@ fn renders_all_15_beautiful_themes_across_flowchart_and_sequence() {
         let f = render_mermaid_svg_uncached(flow, theme)
             .unwrap_or_else(|e| panic!("flowchart with {name} failed: {e}"));
         assert!(
-            f.svg.contains(&format!(r#"fill="{bg}""#)),
+            f.svg().contains(&format!(r#"fill="{bg}""#)),
             "{name} missing backdrop"
         );
 
         let s = render_mermaid_svg_uncached(seq, theme)
             .unwrap_or_else(|e| panic!("sequence with {name} failed: {e}"));
         assert!(
-            s.svg.contains(&format!(r#"fill="{bg}""#)),
+            s.svg().contains(&format!(r#"fill="{bg}""#)),
             "{name} sequence missing backdrop"
         );
     }

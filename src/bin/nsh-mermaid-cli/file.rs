@@ -40,9 +40,7 @@ fn input_name(input: &Input) -> String {
 
 /// Read cap for a source file or stdin.
 ///
-/// The renderer refuses sources over 128 KiB after trimming; reading four times that is still
-/// tiny, leaves room for surrounding whitespace, and stops a multi-gigabyte file from being
-/// buffered only to be rejected afterwards.
+/// Independent of the render budget, including offline mode.
 const MAX_SOURCE_READ_BYTES: usize = DEFAULT_MAX_SOURCE_BYTES * 4;
 
 fn read_source(args: &RenderArgs) -> Result<String, String> {
@@ -97,7 +95,7 @@ fn options(args: &RenderArgs) -> Result<RenderOptions, String> {
         _ => RenderOptions::with_theme(args.theme),
     };
     Ok(options
-        .timeout(Some(super::args::RENDER_TIMEOUT))
+        .limits(super::args::limits(args.budget))
         .transparent(args.transparent)
         .interactive(args.interactive)
         .color_mode(if args.css_vars {
@@ -140,17 +138,30 @@ fn diagram_colors(args: &RenderArgs) -> Result<Option<DiagramColors>, String> {
     Ok(Some(base))
 }
 
+fn render_error(err: RenderError, args: &RenderArgs) -> String {
+    let can_raise_limit = match err {
+        RenderError::SourceTooLarge { .. } | RenderError::OutputTooLarge { .. } => true,
+        RenderError::TooLarge(_) => matches!(args.format, Format::Svg | Format::Png),
+        _ => false,
+    };
+    if can_raise_limit && args.budget == nsh_mermaid::RenderBudget::Default {
+        format!("{err}\nfor larger trusted diagrams, try `--budget confirmed`")
+    } else {
+        err.to_string()
+    }
+}
+
 fn render_svg(args: &RenderArgs, source: &str) -> Result<String, String> {
     render_mermaid(source, &options(args)?)
-        .map(|diagram| diagram.svg)
-        .map_err(|err| err.to_string())
+        .map(|diagram| diagram.svg().to_owned())
+        .map_err(|err| render_error(err, args))
 }
 
 #[cfg(feature = "png")]
 fn render_png(args: &RenderArgs, source: &str) -> Result<Vec<u8>, String> {
     use nsh_mermaid::PngOptions;
 
-    let diagram = render_mermaid(source, &options(args)?).map_err(|err| err.to_string())?;
+    let diagram = render_mermaid(source, &options(args)?).map_err(|err| render_error(err, args))?;
     let png = PngOptions {
         font_files: args.font_files.clone(),
     };
@@ -187,6 +198,7 @@ fn terminal_text(args: &RenderArgs, source: &str) -> Result<String, String> {
         ColorChoice::Html => ColorMode::Html,
     };
     let mut options = AsciiRenderOptions::default()
+        .limits(super::args::limits(args.budget))
         .use_ascii(args.format == Format::Ascii)
         .color_mode(color_mode)
         .with_mermaid_theme(args.theme);
@@ -196,15 +208,11 @@ fn terminal_text(args: &RenderArgs, source: &str) -> Result<String, String> {
     }
 
     let mut text = render_mermaid_ascii(source, &options).map_err(|err| match err {
-        // A refused canvas is not an unsupported diagram; the hint would send the reader the
-        // wrong way.
-        RenderError::SourceTooLarge { .. }
-        | RenderError::OutputTooLarge { .. }
-        | RenderError::TooLarge(_) => err.to_string(),
-        _ => format!(
+        RenderError::Engine(_) if nsh_mermaid::diagnose(source).is_none() => format!(
             "{err}\nthe terminal renderer cannot draw this diagram type; use `--format svg`{} instead",
             if cfg!(feature = "png") { " or `--format png`" } else { "" }
         ),
+        _ => render_error(err, args),
     })?;
     if !text.ends_with('\n') {
         text.push('\n');
@@ -248,15 +256,17 @@ fn write_all_then_flush(writer: &mut impl Write, bytes: &[u8]) -> io::Result<()>
     writer.flush()
 }
 
+pub fn write_stdout(bytes: &[u8]) -> Result<(), String> {
+    match write_all_then_flush(&mut io::stdout().lock(), bytes) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(format!("cannot write to stdout: {err}")),
+    }
+}
+
 fn write_output(output: &Output, bytes: &[u8]) -> Result<(), String> {
     match output {
-        Output::Stdout => {
-            let mut stdout = std::io::stdout().lock();
-            stdout
-                .write_all(bytes)
-                .and_then(|()| stdout.flush())
-                .map_err(|err| format!("cannot write to stdout: {err}"))
-        }
+        Output::Stdout => write_stdout(bytes),
         // Written only after a successful render, and never over an existing file.
         Output::Path(path) => write_new_file(path, bytes),
     }
