@@ -69,13 +69,15 @@ jobs:
         with:
           key: cross-${{ matrix.os }}
       # Every feature and target compiles on macOS and Windows (the rasterizer and the NSH
-      # bindings included); the tests that need real fonts only run on Linux.
+      # bindings included). Linux covers the glyph comparison requiring a CJK font.
       - name: Build every feature and target
         run: cargo build --locked --all-features --all-targets
       - name: Test the default feature set
         run: cargo test --locked
       - name: Test the headless engine
         run: cargo test --locked --no-default-features --features fast
+      - name: Test release CLI and PNG
+        run: cargo test --locked --no-default-features --features fast,cli,png -- --skip chinese_glyphs_are_actually_drawn
 
   msrv:
     name: Minimum supported Rust (1.97)
@@ -174,7 +176,7 @@ jobs:
                   &nsh_mermaid::RenderOptions::default(),
               )
               .expect("renders");
-              assert!(diagram.svg.starts_with("<svg"));
+              assert!(diagram.svg().starts_with("<svg"));
           }
           RS
           (cd "$work" && cargo run --quiet)
@@ -192,7 +194,7 @@ jobs:
           set -euo pipefail
           cargo package --locked --allow-dirty --list > list.txt
           cat list.txt
-          for excluded in examples/demo/; do
+          for excluded in examples/demo/ docs/refactoring-plan.md; do
             if grep -q "^$excluded" list.txt; then
               echo "::error::$excluded must not be packaged"
               exit 1

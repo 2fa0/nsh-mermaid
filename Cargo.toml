@@ -13,6 +13,7 @@ readme = "README.md"
 exclude = [
   "/.github/",
   "/examples/demo/",
+  "/docs/refactoring-plan.md",
 ]
 description = "Render Mermaid diagrams to SVG, PNG or terminal text in Rust. No browser or Node.js required. Includes a CLI and Native Shell components."
 keywords = ["mermaid", "diagram", "svg", "cli", "nsh"]
