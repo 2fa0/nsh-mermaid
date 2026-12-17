@@ -1039,3 +1039,73 @@ fn the_json_protocol_accepts_a_shiki_theme_and_the_new_flags() {
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["errorCode"], "invalid_shiki_theme", "{reply}");
 }
+
+#[test]
+fn worker_distinguishes_null_ids_and_replies_to_every_line() {
+    let responses = worker_requests(&[
+        "  ",
+        r#"{"id":null,"code":"","budget":"wrong"}"#,
+        r#"{"code":"","budget":"confirmed"}"#,
+    ]);
+    assert_eq!(responses.len(), 3);
+    assert_eq!(responses[0]["errorCode"], "invalid_json");
+    assert_eq!(responses[1]["errorCode"], "invalid_budget");
+    assert!(responses[1].get("id").unwrap().is_null());
+    assert!(responses[2].get("id").is_none());
+}
+
+#[test]
+fn terminal_budget_is_selectable() {
+    let source = format!("flowchart LR\n%% {}\n A-->B", "x".repeat(129 * 1024));
+    let args = ["render", "-", "--format", "ascii"];
+    let refused = run_with_input(&args, &source);
+    assert!(!refused.status.success());
+    assert!(!stderr(&refused).contains("cannot draw"));
+    assert!(stderr(&refused).contains("--budget confirmed"));
+    let accepted = run_with_input(
+        &["render", "-", "--format", "ascii", "--budget", "confirmed"],
+        &source,
+    );
+    assert!(accepted.status.success(), "{}", stderr(&accepted));
+    assert_eq!(run(&["--worker", "--help"]).status.code(), Some(2));
+}
+
+#[test]
+fn closed_stdout_is_a_successful_pipeline_exit() {
+    let dir = TempDir::new("broken-pipe");
+    let path = dir.write("input.mmd", "flowchart LR\n A-->B");
+    for args in [
+        vec!["--help"],
+        vec!["--version"],
+        vec!["render", path.to_str().unwrap(), "--format", "svg"],
+    ] {
+        let mut child = cli()
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+}
+
+#[test]
+fn strict_mode_reports_too_large_for_flowchart_edge_budget_exceeded() {
+    let left_10 = (0..10)
+        .map(|i| format!("L{i}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    let right_100 = (0..100)
+        .map(|i| format!("R{i}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    let over_default = format!("flowchart LR\\n  {left_10} --> {right_100}\\n  L0 --> R0\\n");
+    let req = format!(r#"{{"id":99,"code":"{over_default}","strict":true}}"#);
+    let replies = worker_requests(&[&req]);
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["id"], 99);
+    assert_eq!(replies[0]["ok"], false);
+    assert_eq!(replies[0]["errorCode"], "too_large", "{}", replies[0]);
+}

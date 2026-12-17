@@ -29,6 +29,12 @@ pub const DEFAULT_MAX_SVG_BYTES: usize = 4 * 1024 * 1024;
 /// pie, …) are governed by the byte and canvas budgets instead.
 pub const DEFAULT_MAX_NODES: usize = 500;
 
+/// Default cap on expanded flowchart edges parsed by Merman (1,000).
+///
+/// Independent of [`DEFAULT_MAX_NODES`]: edge groups such as `A & B --> C & D` count by their
+/// expanded edges (4) during parsing before layout runs.
+pub const DEFAULT_MAX_EDGES: usize = 1_000;
+
 /// Default cap on the diagram canvas in logical points squared (24 MP).
 ///
 /// `width * height` of the rendered `viewBox`. A rasterizer asked for this diagram at scale 2
@@ -54,6 +60,9 @@ pub const CONFIRMED_MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
 /// Node ceiling of the confirmed budget (2,000).
 pub const CONFIRMED_MAX_NODES: usize = 2_000;
 
+/// Expanded flowchart edge ceiling of the confirmed budget (4,000).
+pub const CONFIRMED_MAX_EDGES: usize = 4_000;
+
 /// Canvas ceiling of the confirmed budget (96 MP).
 pub const CONFIRMED_MAX_CANVAS_PIXELS: u64 = 96_000_000;
 
@@ -77,8 +86,7 @@ pub const CONFIRMED_TIMEOUT: Duration = Duration::from_secs(10);
 ///   [`RenderError::Timeout`](crate::RenderError::Timeout).
 /// * `max_nodes` — node count of the finished SVG, reported as
 ///   [`RenderError::TooLarge`](crate::RenderError::TooLarge). Enforced when a diagram is
-///   rendered; a cache hit is admitted by the byte and canvas ceilings instead, which cost
-///   `O(1)` to check.
+///   rendered and checked again on cache hits.
 /// * `max_canvas_pixels` — `width * height` of the finished `viewBox`, reported as
 ///   [`RenderError::TooLarge`](crate::RenderError::TooLarge). Enforced on cache hits too.
 ///
@@ -93,6 +101,8 @@ pub struct RenderLimits {
     pub max_svg_bytes: Option<usize>,
     /// Maximum number of nodes in the rendered SVG.
     pub max_nodes: Option<usize>,
+    /// Maximum number of expanded flowchart edges admitted during parsing.
+    pub max_edges: Option<usize>,
     /// Maximum `width * height` of the rendered canvas, in logical points squared.
     pub max_canvas_pixels: Option<u64>,
     /// Deadline for the whole render operation.
@@ -107,11 +117,11 @@ pub struct RenderLimits {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RenderBudget {
     /// What an untrusted AI-generated fence gets: 128 KiB source, 4 MiB SVG, 24 MP canvas,
-    /// 500 nodes, 2 s.
+    /// 500 nodes, 1,000 flowchart edges, 2 s.
     #[default]
     Default,
     /// What the user asked for explicitly: 512 KiB source, 16 MiB SVG, 96 MP canvas, 2,000
-    /// nodes, 10 s. Still bounded.
+    /// nodes, 4,000 flowchart edges, 10 s. Still bounded.
     Confirmed,
     /// No ceilings: offline batch jobs whose input the caller produced itself.
     Offline,
@@ -125,6 +135,7 @@ impl RenderBudget {
                 max_source_bytes: Some(DEFAULT_MAX_SOURCE_BYTES),
                 max_svg_bytes: Some(DEFAULT_MAX_SVG_BYTES),
                 max_nodes: Some(DEFAULT_MAX_NODES),
+                max_edges: Some(DEFAULT_MAX_EDGES),
                 max_canvas_pixels: Some(DEFAULT_MAX_CANVAS_PIXELS),
                 timeout: Some(DEFAULT_TIMEOUT),
             },
@@ -132,6 +143,7 @@ impl RenderBudget {
                 max_source_bytes: Some(CONFIRMED_MAX_SOURCE_BYTES),
                 max_svg_bytes: Some(CONFIRMED_MAX_SVG_BYTES),
                 max_nodes: Some(CONFIRMED_MAX_NODES),
+                max_edges: Some(CONFIRMED_MAX_EDGES),
                 max_canvas_pixels: Some(CONFIRMED_MAX_CANVAS_PIXELS),
                 timeout: Some(CONFIRMED_TIMEOUT),
             },
@@ -147,6 +159,7 @@ impl RenderLimits {
             max_source_bytes: None,
             max_svg_bytes: None,
             max_nodes: None,
+            max_edges: None,
             max_canvas_pixels: None,
             timeout: None,
         }
@@ -331,19 +344,25 @@ impl RenderOptions {
 
     /// Sets explicit canvas padding around the diagram `viewBox` in logical points.
     pub fn padding(mut self, padding: f32) -> Self {
-        self.padding = Some(padding.max(0.0));
+        if padding.is_finite() {
+            self.padding = Some(padding.max(0.0));
+        }
         self
     }
 
     /// Sets horizontal spacing between sibling nodes.
     pub fn node_spacing(mut self, spacing: f32) -> Self {
-        self.node_spacing = Some(spacing.max(0.0));
+        if spacing.is_finite() {
+            self.node_spacing = Some(spacing.max(0.0));
+        }
         self
     }
 
     /// Sets vertical spacing between diagram layers / ranks.
     pub fn layer_spacing(mut self, spacing: f32) -> Self {
-        self.layer_spacing = Some(spacing.max(0.0));
+        if spacing.is_finite() {
+            self.layer_spacing = Some(spacing.max(0.0));
+        }
         self
     }
 
@@ -401,6 +420,12 @@ impl RenderOptions {
         self
     }
 
+    /// Sets the expanded flowchart edge ceiling; `None` removes it.
+    pub fn max_edges(mut self, max: Option<usize>) -> Self {
+        self.limits.max_edges = max;
+        self
+    }
+
     /// Sets the canvas ceiling in logical points squared; `None` removes it.
     pub fn max_canvas_pixels(mut self, max: Option<u64>) -> Self {
         self.limits.max_canvas_pixels = max;
@@ -421,19 +446,25 @@ impl RenderOptions {
 
     /// Overrides stroke width (in px) for edges and shapes.
     pub fn stroke_width(mut self, width: f32) -> Self {
-        self.svg_style.stroke_width = Some(width.max(0.0));
+        if width.is_finite() {
+            self.svg_style.stroke_width = Some(width.max(0.0));
+        }
         self
     }
 
     /// Overrides node rectangle corner radius (`rx`/`ry`, in px).
     pub fn border_radius(mut self, radius: f32) -> Self {
-        self.svg_style.border_radius = Some(radius.max(0.0));
+        if radius.is_finite() {
+            self.svg_style.border_radius = Some(radius.max(0.0));
+        }
         self
     }
 
     /// Overrides diagram label font size (in px).
     pub fn font_size(mut self, size: f32) -> Self {
-        self.svg_style.font_size = Some(size.max(1.0));
+        if size.is_finite() {
+            self.svg_style.font_size = Some(size.max(1.0));
+        }
         self
     }
 
@@ -589,29 +620,37 @@ mod tests {
         assert_eq!(default, RenderLimits::default());
         assert_eq!(default.max_source_bytes, Some(DEFAULT_MAX_SOURCE_BYTES));
         assert_eq!(default.max_nodes, Some(DEFAULT_MAX_NODES));
+        assert_eq!(default.max_edges, Some(DEFAULT_MAX_EDGES));
         assert_eq!(default.max_canvas_pixels, Some(DEFAULT_MAX_CANVAS_PIXELS));
 
         // Every confirmed ceiling is higher, and none of them is gone.
         assert!(confirmed.max_source_bytes > default.max_source_bytes);
         assert!(confirmed.max_svg_bytes > default.max_svg_bytes);
         assert!(confirmed.max_nodes > default.max_nodes);
+        assert!(confirmed.max_edges > default.max_edges);
         assert!(confirmed.max_canvas_pixels > default.max_canvas_pixels);
         assert!(confirmed.timeout > default.timeout);
         assert!(confirmed.max_svg_bytes.is_some());
+        assert!(confirmed.max_edges.is_some());
         assert!(confirmed.max_canvas_pixels.is_some());
 
         // Only the offline tier is without ceilings, and it stays that way.
         let offline = RenderBudget::Offline.limits();
         assert_eq!(offline, RenderLimits::offline());
         assert_eq!(offline.max_source_bytes, None);
+        assert_eq!(offline.max_edges, None);
         assert_eq!(offline.timeout, None);
 
-        // The builders touch one ceiling each.
+        // The builders touch one ceiling each: changing max_nodes must not alter max_edges.
         let options = RenderOptions::default()
             .max_nodes(Some(10))
             .max_canvas_pixels(Some(1_000));
         assert_eq!(options.limits.max_nodes, Some(10));
+        assert_eq!(options.limits.max_edges, Some(DEFAULT_MAX_EDGES));
         assert_eq!(options.limits.max_canvas_pixels, Some(1_000));
+        let options = options.max_edges(Some(25));
+        assert_eq!(options.limits.max_nodes, Some(10));
+        assert_eq!(options.limits.max_edges, Some(25));
         assert_eq!(
             RenderOptions::default()
                 .budget(RenderBudget::Confirmed)
@@ -650,5 +689,27 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(nan_pad.effective_padding(true), DEFAULT_PADDING);
+    }
+
+    #[test]
+    fn nonfinite_styles_do_not_erase_valid_settings() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let options = RenderOptions::default()
+                .stroke_width(2.)
+                .stroke_width(value)
+                .font_size(value)
+                .border_radius(value);
+            assert_eq!(options.svg_style.stroke_width, Some(2.));
+            assert!(
+                options.svg_style.font_size.is_none() && options.svg_style.border_radius.is_none()
+            );
+            assert!(
+                crate::svg::SvgStyleOptions::default()
+                    .stroke_width(value)
+                    .font_size(value)
+                    .border_radius(value)
+                    .is_empty()
+            );
+        }
     }
 }

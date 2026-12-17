@@ -83,7 +83,7 @@ pub mod component;
 
 pub use ascii::{
     AsciiRenderOptions, AsciiTheme, ColorMode, detect_color_mode, diagram_colors_to_ascii_theme,
-    render_mermaid_ascii,
+    render_mermaid_ascii, render_mermaid_ascii_controlled,
 };
 pub use cache::{
     CACHE_CAPACITY, CACHE_MAX_BYTES, clear_render_cache, render_cache_bytes, render_cache_len,
@@ -92,16 +92,17 @@ pub use debounce::{Coalescer, DEFAULT_MAX_WAIT_MS, DEFAULT_QUIET_MS, DebouncePol
 pub use diagnostic::{Diagnostic, diagnose, diagnose_with_control};
 pub use engine::{
     OperationControl, RenderedDiagram, cached_mermaid, render_mermaid, render_mermaid_shared,
-    render_mermaid_svg, render_mermaid_svg_uncached, render_mermaid_uncached,
-    render_mermaid_uncached_controlled,
+    render_mermaid_shared_controlled, render_mermaid_svg, render_mermaid_svg_uncached,
+    render_mermaid_uncached, render_mermaid_uncached_controlled,
 };
 pub use error::RenderError;
 pub use layout::{DisplayBounds, SizeError, display_size};
 pub use options::{
-    CONFIRMED_MAX_CANVAS_PIXELS, CONFIRMED_MAX_NODES, CONFIRMED_MAX_SOURCE_BYTES,
-    CONFIRMED_MAX_SVG_BYTES, CONFIRMED_TIMEOUT, DEFAULT_MAX_CANVAS_PIXELS, DEFAULT_MAX_NODES,
-    DEFAULT_MAX_SOURCE_BYTES, DEFAULT_MAX_SVG_BYTES, DEFAULT_PADDING, DEFAULT_TIMEOUT,
-    RenderBudget, RenderLimits, RenderOptionOverrides, RenderOptions, SvgColorMode,
+    CONFIRMED_MAX_CANVAS_PIXELS, CONFIRMED_MAX_EDGES, CONFIRMED_MAX_NODES,
+    CONFIRMED_MAX_SOURCE_BYTES, CONFIRMED_MAX_SVG_BYTES, CONFIRMED_TIMEOUT,
+    DEFAULT_MAX_CANVAS_PIXELS, DEFAULT_MAX_EDGES, DEFAULT_MAX_NODES, DEFAULT_MAX_SOURCE_BYTES,
+    DEFAULT_MAX_SVG_BYTES, DEFAULT_PADDING, DEFAULT_TIMEOUT, RenderBudget, RenderLimits,
+    RenderOptionOverrides, RenderOptions, SvgColorMode,
 };
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError, PngOptions};

@@ -13,12 +13,12 @@ use merman::{LayoutBackend, PrepareSourceRequest, PreparedSource, Renderer, SvgR
 use crate::cache;
 pub use crate::cache::clear_render_cache;
 pub use crate::error::RenderError;
-use crate::options::{RenderLimits, RenderOptions, SvgColorMode};
+use crate::options::{DEFAULT_MAX_EDGES, RenderLimits, RenderOptions, SvgColorMode};
 use crate::preprocess::{DiagramType, detect_diagram_type, parse_input};
 use crate::svg::canvas::try_apply_svg_canvas;
 use crate::svg::{
-    apply_css_vars_with_source, apply_svg_styles, encode_svg_data_uri, recolor_family_defaults,
-    remove_chart_background,
+    apply_svg_styles, css_vars::apply_css_vars_with_declarations, encode_svg_data_uri,
+    recolor_family_defaults, remove_chart_background,
 };
 pub use crate::theme::MermaidTheme;
 use crate::theme::directive::render_config_json;
@@ -38,17 +38,23 @@ pub struct RenderedDiagram {
     pub height: f32,
 }
 
+pub(crate) fn effective_max_edges(max_edges: Option<usize>) -> u64 {
+    match max_edges {
+        Some(limit) => limit as u64,
+        None => usize::MAX as u64,
+    }
+}
+
 pub(crate) fn renderer() -> &'static Renderer {
     static RENDERER: OnceLock<Renderer> = OnceLock::new();
     RENDERER.get_or_init(|| {
+        let defaults = MermaidConfig::from_value(serde_json::json!({
+            "maxEdges": DEFAULT_MAX_EDGES
+        }));
+        let builder = Renderer::builder().with_site_config(defaults);
         #[cfg(feature = "fast")]
-        {
-            Renderer::fast()
-        }
-        #[cfg(not(feature = "fast"))]
-        {
-            Renderer::new()
-        }
+        let builder = builder.fast_defaults();
+        builder.build().expect("default renderer config is valid")
     })
 }
 
@@ -260,13 +266,18 @@ pub fn render_mermaid_uncached_controlled(
         };
         opaque_background(config.get_str("themeVariables.background"), fallback)
     });
-    let svg = if let Some(palette) = palette.as_ref().filter(|_| uses_palette) {
-        recolor_family_defaults(
-            &svg,
-            detect_diagram_type(rendered_source),
-            palette,
-            rendered_source,
-        )
+    let active_palette = palette.as_ref().filter(|_| uses_palette);
+    let rendered_family = detect_diagram_type(rendered_source);
+    let declarations = if active_palette.is_some()
+        && (options.color_mode == SvgColorMode::CssVars
+            || matches!(rendered_family, DiagramType::C4 | DiagramType::Journey))
+    {
+        crate::svg::recolor::color_declarations(rendered_source)
+    } else {
+        String::new()
+    };
+    let svg = if let Some(palette) = active_palette {
+        recolor_family_defaults(&svg, rendered_family, palette, &declarations)
     } else {
         svg
     };
@@ -291,13 +302,10 @@ pub fn render_mermaid_uncached_controlled(
     // Browser-only mode: resolve the renderer's own colors into variables *before* any custom
     // CSS is injected. Scanning afterwards also rewrote hexes a user wrote on purpose and turned
     // hex-like selectors into `var(…)`.
-    let svg = match palette.as_ref().filter(|_| uses_palette) {
-        Some(palette) if options.color_mode == SvgColorMode::CssVars => apply_css_vars_with_source(
-            &svg,
-            palette,
-            explicit_colors.as_ref(),
-            Some(rendered_source),
-        ),
+    let svg = match active_palette {
+        Some(palette) if options.color_mode == SvgColorMode::CssVars => {
+            apply_css_vars_with_declarations(&svg, palette, explicit_colors.as_ref(), &declarations)
+        }
         _ => svg,
     };
     let mut style = options.svg_style.clone();
@@ -399,15 +407,19 @@ fn prepare_svg(
 
 /// One control per render, carrying the caller's deadline when it set one.
 pub(crate) fn control(options: &RenderOptions) -> OperationControl {
+    limits_control(&options.limits)
+}
+
+pub(crate) fn limits_control(limits: &RenderLimits) -> OperationControl {
     let control = OperationControl::new();
-    match options.limits.timeout {
+    match limits.timeout {
         Some(timeout) => control.with_deadline(timeout),
         None => control,
     }
 }
 
 /// Refuses a source larger than the caller's ceiling before anything parses it.
-fn check_source_size(source: &str, limits: &RenderLimits) -> Result<(), RenderError> {
+pub(crate) fn check_source_size(source: &str, limits: &RenderLimits) -> Result<(), RenderError> {
     match limits.max_source_bytes {
         Some(limit) if source.len() > limit => Err(RenderError::SourceTooLarge {
             bytes: source.len(),
@@ -490,18 +502,37 @@ fn count_nodes(svg: &str) -> usize {
 }
 
 /// Reports `control`'s own terminal state, if it already has one.
-fn control_cancelled(control: &OperationControl) -> Result<(), RenderError> {
+pub(crate) fn control_cancelled(control: &OperationControl) -> Result<(), RenderError> {
     match control.checkpoint() {
         Ok(()) => Ok(()),
         Err(cancelled) => Err(cancelled_error(cancelled)),
     }
 }
 
+/// Identifies Merman's flowchart edge-limit parse error in one place so normal syntax errors
+/// mentioning `maxEdges` are never misclassified as `TooLarge`.
+fn is_flowchart_edge_limit_error(message: &str) -> bool {
+    let body = message
+        .strip_prefix("Diagram parse error (")
+        .and_then(|rest| rest.split_once("): "))
+        .filter(|(family, _)| family.starts_with("flowchart"))
+        .map_or(message, |(_, rest)| rest);
+    body.starts_with("Flowchart edge limit exceeded:")
+}
+
 /// Merman's errors keep their message; a cooperative stop maps directly to `Timeout` or
-/// `Cancelled` so callers can branch on the enum without matching prose.
+/// `Cancelled` and a flowchart `maxEdges` rejection maps to `TooLarge`.
 fn engine_error(err: merman::RenderError) -> RenderError {
     match err {
         merman::RenderError::Cancelled(cancelled) => cancelled_error(cancelled),
+        merman::RenderError::Parse(ref diagnostic) => {
+            let message = diagnostic.terminal_safe_message();
+            if is_flowchart_edge_limit_error(&message) {
+                RenderError::TooLarge(message)
+            } else {
+                RenderError::Engine(err.to_string())
+            }
+        }
         err => RenderError::Engine(err.to_string()),
     }
 }
@@ -524,7 +555,8 @@ fn renderer_with_defaults(
         .font_size
         .filter(|size| size.is_finite() && *size > 0.0);
     let theme_defaults = render_config_json(options, palette);
-    if theme_defaults.is_none() && font_size.is_none() && !use_dagre {
+    let uses_default_edges = options.limits.max_edges == Some(DEFAULT_MAX_EDGES);
+    if theme_defaults.is_none() && font_size.is_none() && !use_dagre && uses_default_edges {
         return Ok(None);
     }
 
@@ -534,6 +566,10 @@ fn renderer_with_defaults(
         ),
         None => MermaidConfig::empty_object(),
     };
+    defaults.set_value(
+        "maxEdges",
+        serde_json::json!(effective_max_edges(options.limits.max_edges)),
+    );
     if let Some(size) = font_size {
         defaults.set_value("fontSize", serde_json::json!(size));
         defaults.set_value(
@@ -561,6 +597,8 @@ fn renderer_with_defaults(
     }
 
     let builder = Renderer::builder().with_site_config(defaults);
+    #[cfg(feature = "fast")]
+    let builder = builder.fast_defaults();
     // The default flowchart layout uses fixed spacing in Merman 0.12.4.
     // A source-owned backend still takes precedence over this site default.
     let builder = if use_dagre {

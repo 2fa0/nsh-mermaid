@@ -46,8 +46,10 @@ fn canonical_f32_bits(value: f32) -> u32 {
 /// default to 16px while the Merman pipeline resolves it to 0 for a classic theme. Keying the
 /// resolved value merged those two renders and the second request got the first one's canvas.
 ///
-/// `limits` is deliberately absent: a budget decides whether a render may run, not what it
-/// produces, so tightening it must not strand a diagram that is already rendered.
+/// Most `limits` remain excluded because they are re-checked against the cached output on hit.
+/// `max_edges` is enforced by Merman during flowchart parsing and Merman 0.12.4 does not expose
+/// an exact expanded edge count on `PreparedSource`, so `max_edges` is part of the cache key to
+/// guarantee a strict edge budget can never receive a diagram admitted only by a looser budget.
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct ComparableKey<'a> {
     source: &'a str,
@@ -67,6 +69,7 @@ struct ComparableKey<'a> {
     color_mode: SvgColorMode,
     interactive: bool,
     xychart_native: bool,
+    max_edges: Option<usize>,
 }
 
 fn comparable_key<'a>(source: &'a str, options: &'a RenderOptions) -> ComparableKey<'a> {
@@ -90,6 +93,7 @@ fn comparable_key<'a>(source: &'a str, options: &'a RenderOptions) -> Comparable
         color_mode: options.color_mode,
         interactive: options.interactive,
         xychart_native: options.xychart_native,
+        max_edges: options.limits.max_edges,
     }
 }
 

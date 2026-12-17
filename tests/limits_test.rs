@@ -244,3 +244,187 @@ fn the_confirmed_budget_is_larger_but_still_bounded() {
         Err(RenderError::TooLarge(_))
     ));
 }
+
+#[test]
+fn edge_group_expansion_counts_against_max_edges_independently_of_nodes() {
+    let source = "flowchart LR\n  A & B --> C & D";
+    let reject = RenderOptions::default()
+        .max_nodes(Some(100))
+        .max_edges(Some(3));
+    assert!(matches!(
+        render_mermaid_uncached(source, &reject),
+        Err(RenderError::TooLarge(_))
+    ));
+
+    let admit = RenderOptions::default()
+        .max_nodes(Some(100))
+        .max_edges(Some(4));
+    let rendered = render_mermaid_uncached(source, &admit).expect("4 expanded edges fit");
+    assert!(rendered.svg.starts_with("<svg"));
+}
+
+#[test]
+fn zero_edge_budget_allows_edgeless_node_and_rejects_one_edge() {
+    let opts = RenderOptions::default().max_edges(Some(0));
+    let single = render_mermaid_uncached("flowchart LR\n  A[Only]", &opts)
+        .expect("single node without edges passes with max_edges=0");
+    assert!(single.svg.starts_with("<svg"));
+
+    let err = render_mermaid_uncached("flowchart LR\n  A --> B", &opts)
+        .expect_err("one edge exceeds max_edges=0");
+    assert!(matches!(err, RenderError::TooLarge(_)), "got {err:?}");
+}
+
+#[test]
+fn edge_budget_boundary_exact_minus_one_equal_and_plus_one() {
+    fn multi_edge_flowchart(edges: usize) -> String {
+        let mut s = String::from("flowchart LR\n");
+        for _ in 0..edges {
+            s.push_str("  A --> B\n");
+        }
+        s
+    }
+
+    for (edges, should_pass) in [(9, true), (10, true), (11, false)] {
+        let opts = RenderOptions::default().max_edges(Some(10));
+        let res = render_mermaid_uncached(&multi_edge_flowchart(edges), &opts);
+        if should_pass {
+            assert!(res.is_ok(), "edges={edges} should pass max_edges=10");
+        } else {
+            assert!(
+                matches!(res, Err(RenderError::TooLarge(_))),
+                "edges={edges} should fail max_edges=10, got {res:?}"
+            );
+        }
+    }
+
+    // Default tier (1,000) vs Confirmed tier (4,000) via edge-group expansion
+    let left_10 = (0..10)
+        .map(|i| format!("L{i}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    let right_100 = (0..100)
+        .map(|i| format!("R{i}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    let over_default = format!("flowchart LR\n  {left_10} --> {right_100}\n  L0 --> R0\n");
+
+    let err = render_mermaid_uncached(&over_default, &RenderOptions::default())
+        .expect_err("1001 edges exceed Default 1000");
+    assert!(matches!(err, RenderError::TooLarge(_)), "got {err:?}");
+
+    let left_40 = (0..40)
+        .map(|i| format!("L{i}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    let over_confirmed = format!("flowchart LR\n  {left_40} --> {right_100}\n  L0 --> R0\n");
+    let err = render_mermaid_uncached(
+        &over_confirmed,
+        &RenderOptions::default().limits(RenderLimits::confirmed()),
+    )
+    .expect_err("4001 edges exceed Confirmed 4000");
+    assert!(matches!(err, RenderError::TooLarge(_)), "got {err:?}");
+}
+
+#[test]
+fn six_hundred_node_chain_is_not_blocked_by_merman_old_500_edge_default() {
+    let mut source = String::from("flowchart LR\n");
+    for i in 0..599 {
+        use std::fmt::Write;
+        let _ = writeln!(source, "  N{i} --> N{}", i + 1);
+    }
+
+    for limits in [RenderLimits::confirmed(), RenderLimits::offline()] {
+        let opts = RenderOptions::default().limits(limits);
+        match render_mermaid_uncached(&source, &opts) {
+            Ok(d) => assert!(d.svg.starts_with("<svg")),
+            Err(RenderError::TooLarge(msg)) => {
+                assert!(
+                    !msg.contains("edge limit") && !msg.contains("maxEdges"),
+                    "599 edges must not hit Merman's old 500-edge default: {msg}"
+                );
+            }
+            Err(RenderError::Timeout | RenderError::OutputTooLarge { .. }) => {}
+            Err(other) => panic!("unexpected error for 600-node chain: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn cache_and_scheduler_do_not_bypass_strict_edge_budget() {
+    let _guard = cache_lock();
+    clear_render_cache();
+
+    let source = "flowchart LR\n  A & B --> C & D";
+    let loose = RenderOptions::default().max_edges(Some(10));
+    let strict = RenderOptions::default().max_edges(Some(3));
+
+    let rendered = render_mermaid(source, &loose).expect("loose budget renders");
+    assert!(rendered.svg.starts_with("<svg"));
+
+    assert!(
+        nsh_mermaid::cached_mermaid(source, &strict)
+            .expect("cache lookup ok")
+            .is_none(),
+        "strict max_edges must not reuse loose max_edges cache entry"
+    );
+    assert!(matches!(
+        render_mermaid(source, &strict),
+        Err(RenderError::TooLarge(_))
+    ));
+
+    let sched = nsh_mermaid::scheduler();
+    let mut sub_strict = sched.schedule(source.to_string(), strict.clone(), false);
+    let mut sub_loose = sched.schedule(source.to_string(), loose.clone(), false);
+
+    let poll_sub = |sub: &mut nsh_mermaid::RenderSubscription| -> nsh_mermaid::ScheduledOutcome {
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Poll::Ready(outcome) = Pin::new(&mut *sub).poll(&mut cx) {
+                return outcome;
+            }
+            assert!(std::time::Instant::now() < deadline, "scheduler timed out");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+
+    let strict_out = poll_sub(&mut sub_strict);
+    assert!(
+        matches!(strict_out.result, Err(RenderError::TooLarge(_))),
+        "strict scheduled request must fail TooLarge, got {:?}",
+        strict_out.result
+    );
+    let loose_out = poll_sub(&mut sub_loose);
+    let diagram = loose_out.result.expect("loose scheduled request succeeds");
+    assert!(diagram.svg.starts_with("<svg"));
+
+    clear_render_cache();
+    assert!(matches!(
+        render_mermaid(source, &strict),
+        Err(RenderError::TooLarge(_))
+    ));
+    assert!(render_mermaid(source, &loose).is_ok());
+    clear_render_cache();
+}
+
+#[test]
+fn source_directive_cannot_raise_max_edges_and_syntax_error_mentioning_max_edges_is_not_too_large()
+{
+    let spoofed = "%%{init: {\"maxEdges\": 999999}}%%\nflowchart LR\n  A & B --> C & D";
+    let strict = RenderOptions::default().max_edges(Some(3));
+    let err = render_mermaid_uncached(spoofed, &strict)
+        .expect_err("source directive must not override host maxEdges");
+    assert!(matches!(err, RenderError::TooLarge(_)), "got {err:?}");
+
+    let broken = "flowchart LR\n  A[maxEdges broken\n  B -->";
+    let err = render_mermaid_uncached(broken, &RenderOptions::default())
+        .expect_err("broken syntax must fail");
+    assert!(
+        matches!(err, RenderError::Engine(_)),
+        "normal syntax error mentioning maxEdges must not be misclassified as TooLarge, got {err:?}"
+    );
+}
