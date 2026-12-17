@@ -1,9 +1,8 @@
 import { Scroll, Text, View } from "nsh";
 
 import {
-  isBlockStreaming,
   isMermaidLanguage,
-  resolveMermaidStreamId,
+  resolveBlockState,
   type MermaidIdentityOptions,
   type TextViewCodeBlock,
 } from "./block-identity";
@@ -69,9 +68,6 @@ function defaultCodeBlockFallback(block: TextViewCodeBlock) {
  */
 export function createMermaidCodeBlockRenderer(options: MermaidCodeBlockOptions = {}) {
   const useViewer = options.viewer ?? true;
-  const resolveStreaming = () =>
-    typeof options.streaming === "function" ? options.streaming() : Boolean(options.streaming);
-
   return (block: TextViewCodeBlock) => {
     if (!isMermaidLanguage(block.language)) {
       return options.renderFallback
@@ -79,12 +75,7 @@ export function createMermaidCodeBlockRenderer(options: MermaidCodeBlockOptions 
         : defaultCodeBlockFallback(block);
     }
 
-    const streaming = isBlockStreaming(block, resolveStreaming);
-    const streamId = resolveMermaidStreamId(block, { ...options, streaming });
-    const streamVersion =
-      typeof block.revision === "number" && Number.isFinite(block.revision)
-        ? block.revision
-        : undefined;
+    const { streaming, streamId, streamVersion } = resolveBlockState(block, options);
 
     if (useViewer) {
       return (

@@ -57,31 +57,29 @@ export function isMermaidLanguage(language?: string | null): boolean {
 }
 
 /**
- * The stable part of a block's text: its first non-empty line.
- *
- * A block being generated grows at its tail, so the head is the only part that can name it
- * without changing on every token. Two blocks that open with the same line (two `flowchart LR`
- * fences in one message) share this anchor, which is why the Markdown layer should pass
- * `blockId` / `index` whenever it can.
+ * Use the first non-empty line. While streaming, ignore the unfinished tail.
+ * Blocks with the same opening line need a host-provided blockId or index.
  */
-export function mermaidBlockAnchor(code: string): string {
-  for (const line of code.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) {
-      return trimmed;
-    }
+export function mermaidBlockAnchor(code: string, streaming = false): string {
+  let start = 0;
+  while (start < code.length) {
+    const end = code.indexOf("\n", start);
+    if (end === -1) return streaming ? "" : code.slice(start).trim();
+    const line = code.slice(start, end).trim();
+    if (line) return line;
+    start = end + 1;
   }
   return "";
 }
 
 /** FNV-1a over a short string: stable across runs, and short enough for a prop value. */
-function shortHash(value: string): string {
+function shortHash(value: string): number {
   let hash = 0x811c9dc5;
   for (let i = 0; i < value.length; i += 1) {
     hash ^= value.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
-  return hash.toString(36);
+  return hash;
 }
 
 /**
@@ -119,11 +117,14 @@ export function resolveMermaidStreamId(
   if (typeof block.index === "number" && Number.isFinite(block.index)) {
     return `${scope}:index:${block.index}`;
   }
-  const anchor = mermaidBlockAnchor(block.code);
+  const streaming = isBlockStreaming(block, () =>
+    typeof options.streaming === "function" ? options.streaming() : Boolean(options.streaming),
+  );
+  const anchor = mermaidBlockAnchor(block.code, streaming);
   if (anchor.length === 0) {
     return `${scope}:anchor:`;
   }
-  return `${scope}:anchor:${shortHash(anchor)}`;
+  return `${scope}:anchor:${shortHash(anchor).toString(36)}`;
 }
 
 /**
@@ -140,4 +141,23 @@ export function isBlockStreaming(
   if (block.closed === false) return true;
   if (block.closed === true) return false;
   return fallback();
+}
+
+/** A provisional anchor becomes a different id on close. Give the native view a fresh
+ * text revision at that boundary, even when closing the fence adds no characters. */
+export function resolveBlockState(block: TextViewCodeBlock, options: MermaidIdentityOptions) {
+  const streaming = isBlockStreaming(block, () =>
+    typeof options.streaming === "function" ? options.streaming() : Boolean(options.streaming),
+  );
+  const streamId = resolveMermaidStreamId(block, { ...options, streaming });
+  let streamVersion = typeof block.revision === "number" && Number.isFinite(block.revision)
+    ? block.revision
+    : undefined;
+  if (options.streamIdPrefix && !options.streamId && !block.blockId && !block.id &&
+      !Number.isFinite(block.index) && !mermaidBlockAnchor(block.code, true)) {
+    // Let the view compare provisional text directly. On close, entering versioned
+    // mode tells it that the text belongs to the final anchor.
+    streamVersion = streaming ? undefined : streamVersion ?? shortHash(block.code);
+  }
+  return { streaming, streamId, streamVersion };
 }

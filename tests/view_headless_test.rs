@@ -296,3 +296,38 @@ fn repeated_size_and_label_updates_keep_single_commit_and_update_layout() {
         .expect("layout and label updates never trigger extra render commits");
     clear_render_cache();
 }
+
+#[component]
+fn SingleLineRoot() -> impl IntoElement {
+    let block = signal(Some("msg:anchor:".to_owned()));
+    let version = signal(None::<u64>);
+    let streaming = signal(true);
+    view()
+        .child(MermaidView::element(MermaidViewProps {
+            code: "graph LR; A-->B".to_owned().into(),
+            stream_id: block.into(),
+            stream_version: version.into(),
+            streaming: streaming.into(),
+            debounce_ms: Some(0).into(),
+            show_stream_stats: true.into(),
+            ..Default::default()
+        }))
+        .child(view().child(text("Close fence")).on_press(move || {
+            block.set(Some("msg:anchor:1hrm1jd".to_owned()));
+            version.set(Some(42));
+            streaming.set(false);
+        }))
+}
+
+#[test]
+fn closing_a_single_line_fence_keeps_its_unchanged_diagram() {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<SingleLineRoot>());
+    let mut app = Headless::start(config).unwrap();
+    app.first_render().unwrap();
+    app.wait_until("draft", WAIT, |screen| diagram_size(screen).is_some())
+        .unwrap();
+    app.press("Close fence").unwrap();
+    app.wait_until("closed", WAIT, |screen| diagram_size(screen).is_some())
+        .unwrap();
+}

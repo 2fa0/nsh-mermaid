@@ -5,6 +5,7 @@ import {
   isMermaidLanguage,
   mermaidBlockAnchor,
   resolveMermaidStreamId,
+  resolveBlockState,
 } from "../tsx/block-identity.ts";
 
 const first = "flowchart LR\n  A[Input] --> B[Render] --> C[Done]";
@@ -185,5 +186,19 @@ test("tsx module graph has no circular imports and index preserves all exports",
     "MermaidBridge",
   ]) {
     assert.ok(indexSrc.includes(symbol), `tsx/index.tsx must continue exporting ${symbol}`);
+  }
+});
+
+test("closing a single-line fence commits unchanged text under the final anchor", () => {
+  const options = { streamIdPrefix: "msg" };
+  for (const revision of [undefined, 42]) {
+    const block = { code: "graph LR; A-->B", revision };
+    const draft = resolveBlockState({ ...block, closed: false }, options);
+    const final = resolveBlockState({ ...block, closed: true }, options);
+    assert.notEqual(draft.streamId, final.streamId);
+    assert.equal(draft.streamVersion, undefined);
+    assert.ok(Number.isFinite(final.streamVersion));
+    const named = resolveBlockState({ ...block, closed: false, index: 0 }, options);
+    assert.equal(named.streamVersion, revision);
   }
 });
