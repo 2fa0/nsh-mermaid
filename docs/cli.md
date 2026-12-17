@@ -66,6 +66,18 @@ nsh-mermaid-cli render chart.mmd --format svg --theme tokyo-night --css-vars
 nsh-mermaid-cli render chart.mmd --format svg --interactive
 ```
 
+### 选择渲染预算
+
+以下预算选项适用于开发版。文件模式使用 `nsh-mermaid-cli render diagram.mmd --format svg --budget confirmed`。单次 JSON 和 Worker 在请求中传入 `"budget": "confirmed"`。省略时使用 `default`，未知档位会报错。
+
+| 档位 | 去除首尾空白后的源码 | SVG 大小 | SVG 节点数 | SVG 画布面积 | 流程图边数 |
+| --- | --- | --- | --- | --- | --- |
+| `default` | 128 KiB | 4 MiB | 500 | 2400 万 | 1,000 |
+| `confirmed` | 512 KiB | 16 MiB | 2000 | 9600 万 | 4,000 |
+| `offline` | 不限 | 不限 | 不限 | 不限 | 不限 |
+
+只对可信输入使用 `offline`。宿主若接收外部 JSON，应自行限制可选档位。三个档位都保留 30 秒协作式超时。终端输出也遵守源码、超时和流程图边数限制。分组连线按展开后的边数计算。各档位均保留 Merman 的终端布局工作量限制和原生 XY 终端图的画布限制。文件模式最多读取 512 KiB 原始输入，JSON 单次请求或 Worker 每行最多 8 MiB，PNG 导出最多 1600 万像素。
+
 ### 参数与退出码约束
 
 - **不覆盖已有文件**：目标路径已存在时报错退出，需先删除或更换路径。
@@ -87,6 +99,8 @@ echo '{"code":"flowchart LR\nA-->B","theme":"tokyo-night","transparent":true}' \
 ```bash
 nsh-mermaid-cli --worker
 ```
+
+Worker 对每行返回一条响应，空白行返回 `invalid_json`。显式传入的 `"id": null` 会原样返回，未传 `id` 时响应省略该字段。
 
 成功响应示例：
 

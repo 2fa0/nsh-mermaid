@@ -103,6 +103,10 @@ nsh-mermaid-cli render diagram.mmd --format unicode
 nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
 ```
 
+使用开发版时，把第 2 步中的 `diagram.svg` 字段访问改为 `diagram.svg()`。宽高通过 `width()`、`height()` 读取，按需调用 `to_data_uri()` 生成 URI。
+
+终端渲染默认接受去除首尾空白后不超过 128 KiB 的源码，协作式超时为 2 秒。流程图默认最多 1,000 条边。大图可用 `AsciiRenderOptions::default().limits(RenderBudget::Confirmed.limits())`。需要取消时，调用 `render_mermaid_ascii_controlled(source, &options, &control)`，并在 `OperationControl` 上设置截止时间。传入的 control 会接管超时设置。三项终端间距各自最多为 64 个字符单元。
+
 `main` 上的接口不保证向后兼容。各版本的破坏性升级与迁移写法（含 `0.6.0` 的 `RenderError` 新变体与 `MermaidViewProps` 字段增长）见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## XY 图、主题 JSON 与浏览器换肤（0.4.0 起）

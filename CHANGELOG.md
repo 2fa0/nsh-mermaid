@@ -2,6 +2,14 @@
 
 语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。`0.7.0` 包含破坏性 API 变更：`RenderError` 与 `RenderLimits` 已标 `#[non_exhaustive]`，此后新增失败类型或预算字段不再破坏下游，这是这一步的代价与目的。
 
+## 未发布
+
+- **Rust 接口迁移**　`RenderedDiagram` 改为共享 SVG。读取 `diagram.svg()`、`diagram.width()`、`diagram.height()`，需要独立持有 SVG 时使用 `diagram.svg_shared()`。原 `diagram.data_uri` 改为按需调用 `diagram.to_data_uri()`。手动构造改用 `RenderedDiagram::new(svg, width, height)?`，宽高必须为有限正数。
+- **流程图预算**　`RenderLimits` 新增 `max_edges`。完整字面量可补 `max_edges: Some(nsh_mermaid::DEFAULT_MAX_EDGES)`，也可在结构体末尾使用 `..Default::default()`。普通、确认和离线预算分别允许 1,000 条、4,000 条和不限边数，分组连线按展开后计数。
+- **兼容性**　`AsciiRenderOptions` 新增 `limits` 字段。使用完整结构体字面量的调用方需补上 `limits: Default::default()`。终端渲染默认限制源码为 128 KiB，超时为 2 秒，支持通过 `render_mermaid_ascii_controlled` 取消。
+- CLI 和 JSON 支持[选择渲染预算](docs/cli.md#选择渲染预算)。Worker 对空白行返回 JSON 错误，保留显式的 `id: null`。主题转换、渲染和诊断共享 panic 隔离范围。
+- 修复多系列 XY 图图例裁切、ANSI16 颜色丢失、非有限样式值、SVG 颜色引用和流式首行标识抖动。PNG 导出复用系统字体数据库。
+
 ## 0.7.0 — 2026-12-15
 
 这一版不新增图表类型，修的是 0.6.0 静态审查里剩下的接入问题：身份、预算、调度顺序和导出入口。

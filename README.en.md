@@ -99,6 +99,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+The example targets `0.7.0`. On `main`, write the SVG with `std::fs::write("diagram.svg", diagram.svg())?`. See the [migration notes](CHANGELOG.md) for other API changes.
+
 > PNG export (`png` feature), terminal ASCII/Unicode, Shiki theme JSON, XY charts, and render budgets: [docs/quickstart-rust.md](docs/quickstart-rust.md).
 
 ### 3. Standalone CLI & NDJSON Worker

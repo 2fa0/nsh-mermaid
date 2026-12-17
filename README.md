@@ -99,6 +99,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+以上代码适用于 `0.7.0`。使用 `main` 时，写文件改用 `std::fs::write("diagram.svg", diagram.svg())?`。其他接口变更见[迁移说明](CHANGELOG.md)。
+
 > PNG 导出（`png` feature）、终端 ASCII/Unicode、Shiki 主题 JSON、XY Chart 与资源预算配置见 [Rust 快速开始](docs/quickstart-rust.md)。
 
 ### 3. 独立 CLI 与 NDJSON Worker
