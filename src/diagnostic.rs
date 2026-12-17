@@ -44,22 +44,13 @@ pub fn diagnose(source: &str) -> Option<Diagnostic> {
 }
 
 #[cfg(test)]
-static DIAGNOSE_PARSE_CALLS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-
-#[cfg(test)]
-static DIAGNOSE_COUNTER_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
-
-#[cfg(test)]
-pub(crate) fn diagnose_parse_count() -> usize {
-    DIAGNOSE_PARSE_CALLS.load(std::sync::atomic::Ordering::SeqCst)
+thread_local! {
+    static DIAGNOSE_PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
-pub(crate) fn lock_diagnose_counter() -> std::sync::RwLockWriteGuard<'static, ()> {
-    DIAGNOSE_COUNTER_LOCK
-        .write()
-        .unwrap_or_else(|p| p.into_inner())
+pub(crate) fn diagnose_parse_count() -> usize {
+    DIAGNOSE_PARSE_CALLS.get()
 }
 
 /// [`diagnose`] under a caller's own control.
@@ -83,11 +74,7 @@ pub fn diagnose_with_control(source: &str, control: &OperationControl) -> Option
     let renderer = crate::engine::renderer();
 
     #[cfg(test)]
-    let _counter_guard = DIAGNOSE_COUNTER_LOCK
-        .read()
-        .unwrap_or_else(|p| p.into_inner());
-    #[cfg(test)]
-    DIAGNOSE_PARSE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    DIAGNOSE_PARSE_CALLS.set(diagnose_parse_count() + 1);
 
     let error = prepare_error(renderer, input.first(), control)?;
     if let Some(decoded) = input.second()

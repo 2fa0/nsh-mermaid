@@ -324,6 +324,8 @@ struct SchedulerInner {
     panic_render: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     live_workers: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    diagnostic_parses: std::sync::atomic::AtomicUsize,
     wake_worker: Condvar,
 }
 
@@ -530,6 +532,8 @@ impl SchedulerInner {
                 }
             };
 
+            #[cfg(test)]
+            let before = crate::diagnostic::diagnose_parse_count();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 #[cfg(test)]
                 assert!(
@@ -574,6 +578,11 @@ impl SchedulerInner {
                 state.active.retain(|active| active.id != job.id);
             }
 
+            #[cfg(test)]
+            self.diagnostic_parses.fetch_add(
+                crate::diagnostic::diagnose_parse_count() - before,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             job.finish(outcome);
         }
     }
@@ -624,6 +633,8 @@ impl RenderScheduler {
                 panic_render: false.into(),
                 #[cfg(test)]
                 live_workers: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                diagnostic_parses: Default::default(),
                 wake_worker: Condvar::new(),
             }),
         }
@@ -1303,10 +1314,8 @@ mod tests {
 
     #[test]
     fn scheduler_reuses_first_failure_diagnostic_and_skips_streaming_diagnostic() {
-        let _diag_guard = crate::diagnostic::lock_diagnose_counter();
-        let sched = scheduler();
+        let sched = RenderScheduler::new(1, 4);
         let broken = "\nflowchart LR\n  A[unclosed";
-        let before = crate::diagnostic::diagnose_parse_count();
 
         let non_streaming =
             block_on(sched.schedule(broken.to_string(), RenderOptions::default(), false));
@@ -1333,9 +1342,8 @@ mod tests {
         assert!(ok.result.is_ok());
         assert!(ok.diagnostic.is_none());
 
-        let after = crate::diagnostic::diagnose_parse_count();
         assert_eq!(
-            after - before,
+            sched.inner.diagnostic_parses.load(Ordering::Relaxed),
             0,
             "scheduler must reuse first-failure diagnostic without running fallback diagnose_with_control"
         );

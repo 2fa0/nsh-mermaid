@@ -1751,7 +1751,6 @@ mod tests {
         #[test]
         fn layout_and_label_updates_reuse_image_src_and_node_across_100_resizes() {
             let _guard = COUNTER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
-            crate::clear_render_cache();
             let config =
                 nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReuseHarness>());
             let mut app = nsh_testing::Headless::start(config).expect("the app starts");
@@ -1845,7 +1844,6 @@ mod tests {
                 0,
                 "clearing to empty must not encode a data URI"
             );
-            crate::clear_render_cache();
         }
     }
 }

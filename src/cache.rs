@@ -213,9 +213,17 @@ fn store() -> &'static Mutex<Store> {
 ///
 /// A hit moves the entry to the back of the queue, so it is the last to be evicted.
 pub(crate) fn get(source: &str, options: &RenderOptions) -> Option<Arc<RenderedDiagram>> {
+    get_from(store(), source, options)
+}
+
+fn get_from(
+    cache: &Mutex<Store>,
+    source: &str,
+    options: &RenderOptions,
+) -> Option<Arc<RenderedDiagram>> {
     let key = comparable_key(source, options);
     let hash = key_hash(&key);
-    let mut guard = store().lock().ok()?;
+    let mut guard = cache.lock().ok()?;
     let pos = guard
         .entries
         .iter()
@@ -235,6 +243,15 @@ pub(crate) fn insert(
     options: &RenderOptions,
     diagram: Arc<RenderedDiagram>,
 ) -> Arc<RenderedDiagram> {
+    insert_into(store(), source, options, diagram)
+}
+
+fn insert_into(
+    cache: &Mutex<Store>,
+    source: &str,
+    options: &RenderOptions,
+    diagram: Arc<RenderedDiagram>,
+) -> Arc<RenderedDiagram> {
     let key = comparable_key(source, options);
     let bytes = payload_bytes(source, options, &diagram);
     if bytes > MAX_ENTRY_SHARE {
@@ -248,7 +265,7 @@ pub(crate) fn insert(
         diagram,
         bytes,
     };
-    let Ok(mut guard) = store().lock() else {
+    let Ok(mut guard) = cache.lock() else {
         return entry.diagram;
     };
     if let Some(pos) = guard
@@ -291,41 +308,33 @@ pub fn clear_render_cache() {
 mod tests {
     use super::*;
 
-    /// The cache is process-global, so these tests take turns.
-    fn lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     fn make_diagram(svg: &str) -> Arc<RenderedDiagram> {
         Arc::new(RenderedDiagram::new(svg, 100.0, 50.0).expect("valid test diagram"))
     }
 
     #[test]
     fn evicts_least_recently_used_entry_after_hit_touch() {
-        let _guard = lock();
-        clear_render_cache();
+        let cache = Mutex::new(Store::default());
         let options = RenderOptions::with_theme(MermaidTheme::ZincLight);
-        insert("lru-0", &options, make_diagram("svg-0"));
-        insert("lru-1", &options, make_diagram("svg-1"));
+        insert_into(&cache, "lru-0", &options, make_diagram("svg-0"));
+        insert_into(&cache, "lru-1", &options, make_diagram("svg-1"));
 
         // Touch k0 so k1 becomes the least recently used entry
-        assert_eq!(get("lru-0", &options).unwrap().svg(), "svg-0");
+        assert_eq!(get_from(&cache, "lru-0", &options).unwrap().svg(), "svg-0");
 
         for i in 2..=CACHE_CAPACITY {
-            insert(&format!("lru-{i}"), &options, make_diagram("svg"));
+            insert_into(&cache, &format!("lru-{i}"), &options, make_diagram("svg"));
         }
 
-        assert_eq!(render_cache_len(), CACHE_CAPACITY);
+        assert_eq!(cache.lock().unwrap().entries.len(), CACHE_CAPACITY);
         assert!(
-            get("lru-0", &options).is_some(),
+            get_from(&cache, "lru-0", &options).is_some(),
             "recently touched k0 must stay cached"
         );
         assert!(
-            get("lru-1", &options).is_none(),
+            get_from(&cache, "lru-1", &options).is_none(),
             "untouched k1 must be evicted first"
         );
-        clear_render_cache();
     }
 
     /// A diagram whose payload is close to `bytes`, so budget tests need no real renders.
@@ -339,75 +348,74 @@ mod tests {
 
     #[test]
     fn the_byte_ceiling_evicts_before_the_entry_ceiling_does() {
-        let _guard = lock();
-        clear_render_cache();
+        let cache = Mutex::new(Store::default());
         let options = RenderOptions::with_theme(MermaidTheme::ZincLight);
         // 1 MiB apiece: 17 of them are past CACHE_MAX_BYTES while well under CACHE_CAPACITY.
         for i in 0..17 {
-            insert(&format!("byte-{i}"), &options, sized_diagram(megabyte()));
+            insert_into(
+                &cache,
+                &format!("byte-{i}"),
+                &options,
+                sized_diagram(megabyte()),
+            );
         }
-        assert!(render_cache_bytes() <= CACHE_MAX_BYTES);
+        assert!(cache.lock().unwrap().total_bytes <= CACHE_MAX_BYTES);
         assert!(
-            render_cache_len() < CACHE_CAPACITY,
+            cache.lock().unwrap().entries.len() < CACHE_CAPACITY,
             "bytes, not entries, decide here"
         );
-        assert_eq!(render_cache_len(), CACHE_MAX_BYTES / megabyte() - 1);
+        assert_eq!(
+            cache.lock().unwrap().entries.len(),
+            CACHE_MAX_BYTES / megabyte() - 1
+        );
         assert!(
-            get("byte-0", &options).is_none(),
+            get_from(&cache, "byte-0", &options).is_none(),
             "the oldest entry pays for the newest one"
         );
-        assert!(get("byte-16", &options).is_some());
-        clear_render_cache();
-        assert_eq!(render_cache_bytes(), 0);
+        assert!(get_from(&cache, "byte-16", &options).is_some());
     }
 
     #[test]
     fn one_wall_sized_diagram_does_not_clear_the_history() {
-        let _guard = lock();
-        clear_render_cache();
+        let cache = Mutex::new(Store::default());
         let options = RenderOptions::with_theme(MermaidTheme::ZincLight);
-        insert("small-a", &options, sized_diagram(1024));
-        insert("small-b", &options, sized_diagram(1024));
+        insert_into(&cache, "small-a", &options, sized_diagram(1024));
+        insert_into(&cache, "small-b", &options, sized_diagram(1024));
 
         // Over a quarter of the budget: the render still hands the caller its handle, but the
         // entry is not stored and nothing else is evicted for it.
-        let huge = insert("huge", &options, sized_diagram(MAX_ENTRY_SHARE + 1));
+        let huge = insert_into(&cache, "huge", &options, sized_diagram(MAX_ENTRY_SHARE + 1));
         assert_eq!(huge.svg().len(), MAX_ENTRY_SHARE + 1);
-        assert_eq!(render_cache_len(), 2);
-        assert!(get("small-a", &options).is_some());
-        assert!(get("small-b", &options).is_some());
-        assert!(get("huge", &options).is_none());
-        clear_render_cache();
+        assert_eq!(cache.lock().unwrap().entries.len(), 2);
+        assert!(get_from(&cache, "small-a", &options).is_some());
+        assert!(get_from(&cache, "small-b", &options).is_some());
+        assert!(get_from(&cache, "huge", &options).is_none());
     }
 
     #[test]
     fn a_hit_shares_the_stored_diagram_instead_of_copying_it() {
-        let _guard = lock();
-        clear_render_cache();
+        let cache = Mutex::new(Store::default());
         let options = RenderOptions::with_theme(MermaidTheme::ZincLight);
-        let stored = insert("shared", &options, sized_diagram(64));
-        let hit = get("shared", &options).expect("cached");
+        let stored = insert_into(&cache, "shared", &options, sized_diagram(64));
+        let hit = get_from(&cache, "shared", &options).expect("cached");
         assert!(
             Arc::ptr_eq(&stored, &hit),
             "a hit is the entry's own handle"
         );
-        clear_render_cache();
     }
 
     #[test]
     fn replacing_a_key_keeps_the_byte_total_exact() {
-        let _guard = lock();
-        clear_render_cache();
+        let cache = Mutex::new(Store::default());
         let options = RenderOptions::with_theme(MermaidTheme::ZincLight);
-        insert("replace", &options, sized_diagram(1000));
-        let first = render_cache_bytes();
-        insert("replace", &options, sized_diagram(10));
-        assert_eq!(render_cache_len(), 1);
+        insert_into(&cache, "replace", &options, sized_diagram(1000));
+        let first = cache.lock().unwrap().total_bytes;
+        insert_into(&cache, "replace", &options, sized_diagram(10));
+        assert_eq!(cache.lock().unwrap().entries.len(), 1);
         assert!(
-            render_cache_bytes() + 990 == first,
+            cache.lock().unwrap().total_bytes + 990 == first,
             "the replaced entry's payload is subtracted, not just forgotten"
         );
-        clear_render_cache();
     }
 
     #[test]
