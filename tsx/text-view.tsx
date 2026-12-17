@@ -7,7 +7,7 @@ import {
   type MermaidIdentityOptions,
   type TextViewCodeBlock,
 } from "./block-identity";
-import { MermaidDiagram } from "./index";
+import { MermaidDiagram } from "./diagram";
 import { MermaidViewer, type MermaidViewerProps } from "./viewer";
 
 export type { TextViewCodeBlock };
@@ -79,8 +79,8 @@ export function createMermaidCodeBlockRenderer(options: MermaidCodeBlockOptions 
         : defaultCodeBlockFallback(block);
     }
 
-    const streamId = resolveMermaidStreamId(block, options);
     const streaming = isBlockStreaming(block, resolveStreaming);
+    const streamId = resolveMermaidStreamId(block, { ...options, streaming });
     const streamVersion =
       typeof block.revision === "number" && Number.isFinite(block.revision)
         ? block.revision

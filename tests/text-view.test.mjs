@@ -116,3 +116,74 @@ test("host ids cannot impersonate an index or a generated anchor", () => {
   assert.notEqual(resolve({ id: "index:1" }), resolve({ index: 1 }));
   assert.notEqual(resolve({ id: resolve({}).slice(4) }), resolve({}));
 });
+
+test("unfinished opening lines keep a stable fallback identity", () => {
+  const id = code => resolveMermaidStreamId({ code, closed: false }, { streamIdPrefix: "msg" });
+  for (const code of ["flow", "flowchart", "flowchart LR", "\n flowchart LR"]) {
+    assert.equal(id(code), id(""));
+  }
+  assert.equal(id("flowchart LR\n"), id(first));
+});
+
+test("completed single-line diagrams keep their own identity", () => {
+  const options = { streamIdPrefix: "msg", streaming: true };
+  const id = code => resolveMermaidStreamId({ code, closed: true }, options);
+  assert.notEqual(id("graph LR; A-->B"), id("graph LR; B-->C"));
+});
+
+test("tsx module graph has no circular imports and index preserves all exports", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const { join, dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+
+  const tsxDir = join(dirname(fileURLToPath(import.meta.url)), "..", "tsx");
+  const files = readdirSync(tsxDir).filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"));
+  const byStem = new Map(files.map((f) => [f.replace(/\.tsx?$/, ""), f]));
+
+  const graph = new Map();
+  for (const file of files) {
+    const src = readFileSync(join(tsxDir, file), "utf8");
+    const deps = [];
+    for (const match of src.matchAll(/\bfrom\s+["']\.\/([^"']+)["']/g)) {
+      const target = byStem.get(match[1]);
+      assert.ok(target, `${file} imports unknown local module ./${match[1]}`);
+      deps.push(target);
+    }
+    graph.set(file, deps);
+  }
+
+  // Standard 3-color DFS cycle detection across all files in tsx/.
+  const state = new Map(); // 0=unvisited, 1=visiting, 2=done
+  const dfs = (node, stack) => {
+    state.set(node, 1);
+    for (const dep of graph.get(node) ?? []) {
+      const st = state.get(dep) ?? 0;
+      assert.notEqual(st, 1, `circular import detected: ${[...stack, dep].join(" -> ")}`);
+      if (st === 0) dfs(dep, [...stack, dep]);
+    }
+    state.set(node, 2);
+  };
+  for (const file of files) {
+    if ((state.get(file) ?? 0) === 0) dfs(file, [file]);
+  }
+
+  // Verify index.tsx re-exports all public symbols.
+  const indexSrc = readFileSync(join(tsxDir, "index.tsx"), "utf8");
+  for (const symbol of [
+    "MermaidDiagram",
+    "MermaidDiagramProps",
+    "MermaidErrorEvent",
+    "MermaidErrorKind",
+    "MermaidRenderEvent",
+    "MermaidViewer",
+    "MermaidViewerProps",
+    "createMermaidCodeBlockRenderer",
+    "MermaidCodeBlockOptions",
+    "MermaidView",
+    "BEAUTIFUL_THEMES",
+    "fromShikiTheme",
+    "MermaidBridge",
+  ]) {
+    assert.ok(indexSrc.includes(symbol), `tsx/index.tsx must continue exporting ${symbol}`);
+  }
+});
