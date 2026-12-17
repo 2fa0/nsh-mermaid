@@ -20,8 +20,16 @@ fn main() {
     };
 
     match command {
-        Command::Help => print!("{}", args::usage()),
-        Command::Version => println!("nsh-mermaid-cli {}", env!("CARGO_PKG_VERSION")),
+        Command::Help | Command::Version => {
+            let text = if matches!(command, Command::Help) {
+                args::usage()
+            } else {
+                format!("nsh-mermaid-cli {}\n", env!("CARGO_PKG_VERSION"))
+            };
+            if let Err(message) = file::write_stdout(text.as_bytes()) {
+                args::fail_run(&message);
+            }
+        }
         Command::Stdin(mode) => {
             let result = match mode {
                 StdinMode::Worker => protocol::run_worker(),

@@ -323,13 +323,13 @@ fn main() {
 
     let run = |name: &str, mut f: Box<dyn FnMut() -> usize>| match mode {
         Mode::Time => {
-            let (out_bytes, median) = measure_time(warmup, iters, || f());
+            let (out_bytes, median) = measure_time(warmup, iters, f);
             println!("{name}\t{out_bytes}\t{}", median.as_micros());
         }
         Mode::Alloc => {
             // One warmup outside counting so OnceLock / renderer init isn't mixed into steady-state.
             black_box(f());
-            let (out_bytes, snap) = measure_alloc(|| f());
+            let (out_bytes, snap) = measure_alloc(f);
             println!(
                 "{name}\t{out_bytes}\t{}\t{}\t{}\t{}\t{}",
                 snap.alloc_count,
@@ -350,7 +350,7 @@ fn main() {
         let opts = opts_resolved.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow2 resolved");
-            std::fs::write(dir.join("flow2_resolved.svg"), &d.svg()).unwrap();
+            std::fs::write(dir.join("flow2_resolved.svg"), d.svg()).unwrap();
         }
         run(
             "flow2_resolved_uncached",
@@ -366,7 +366,7 @@ fn main() {
         let opts = opts_css_vars.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow2 css_vars");
-            std::fs::write(dir.join("flow2_css_vars.svg"), &d.svg()).unwrap();
+            std::fs::write(dir.join("flow2_css_vars.svg"), d.svg()).unwrap();
         }
         run(
             "flow2_css_vars_uncached",
@@ -382,7 +382,7 @@ fn main() {
         let opts = opts_resolved.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow200 resolved");
-            std::fs::write(dir.join("flow200_resolved.svg"), &d.svg()).unwrap();
+            std::fs::write(dir.join("flow200_resolved.svg"), d.svg()).unwrap();
         }
         run(
             "flow200_resolved_uncached",
@@ -398,7 +398,7 @@ fn main() {
         let opts = opts_css_vars.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("flow200 css_vars");
-            std::fs::write(dir.join("flow200_css_vars.svg"), &d.svg()).unwrap();
+            std::fs::write(dir.join("flow200_css_vars.svg"), d.svg()).unwrap();
         }
         run(
             "flow200_css_vars_uncached",
@@ -493,7 +493,7 @@ fn main() {
         let opts = opts_resolved.clone();
         if let Some(dir) = &dump_dir {
             let d = render_mermaid_uncached(&src, &opts).expect("xychart");
-            std::fs::write(dir.join("xychart_native.svg"), &d.svg()).unwrap();
+            std::fs::write(dir.join("xychart_native.svg"), d.svg()).unwrap();
         }
         run(
             "xychart_native_uncached",

@@ -431,3 +431,13 @@ fn source_directive_cannot_raise_max_edges_and_syntax_error_mentioning_max_edges
         "normal syntax error mentioning maxEdges must not be misclassified as TooLarge, got {err:?}"
     );
 }
+
+#[test]
+fn decoded_edge_limit_takes_priority_over_initial_syntax_error() {
+    let options = RenderOptions::default().max_edges(Some(1));
+    let source = "flowchart LR\n A --&gt; B\n B --&gt; C";
+    assert!(matches!(
+        render_mermaid_uncached(source, &options),
+        Err(RenderError::TooLarge(_))
+    ));
+}

@@ -17,7 +17,8 @@ use merman::ascii::{
 };
 use merman::{AsciiRequest, OperationControl, RenderOutput, RenderRequest};
 
-use crate::engine::renderer;
+use crate::RenderLimits;
+use crate::engine::{check_source_size, control_cancelled, limits_control, renderer};
 use crate::error::RenderError;
 use crate::preprocess::{DiagramType, detect_diagram_type, parse_input};
 use crate::theme::{DiagramColors, MermaidTheme, parse_hex_rgb};
@@ -41,6 +42,8 @@ pub struct AsciiRenderOptions {
     pub box_border_padding: usize,
     /// Terminal / HTML color mode (default: [`ColorMode::None`]).
     pub color_mode: ColorMode,
+    /// Terminal rendering uses the source, flowchart edge and time limits.
+    pub limits: RenderLimits,
     /// Optional explicit ASCII theme palette.
     pub theme: Option<AsciiTheme>,
 }
@@ -53,12 +56,19 @@ impl Default for AsciiRenderOptions {
             padding_y: 3,
             box_border_padding: 1,
             color_mode: ColorMode::None,
+            limits: RenderLimits::default(),
             theme: None,
         }
     }
 }
 
 impl AsciiRenderOptions {
+    /// Sets the source, flowchart edge and time budget.
+    pub fn limits(mut self, limits: RenderLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
     /// Toggles pure ASCII (`+`, `-`, `|`) vs Unicode box-drawing (`┌`, `─`, `│`).
     pub fn use_ascii(mut self, use_ascii: bool) -> Self {
         self.use_ascii = use_ascii;
@@ -89,7 +99,7 @@ impl AsciiRenderOptions {
         self
     }
 
-    /// Derives an [`AsciiTheme`] from any built-in [`MermaidTheme`].
+    /// Derives an [`AsciiTheme`] from a palette preset. Native themes leave the palette unchanged.
     /// Unresolved [`MermaidTheme::Auto`] defaults to `TokyoNightLight`.
     pub fn with_mermaid_theme(mut self, theme: MermaidTheme) -> Self {
         if let Some(colors) = theme.resolve(false).colors() {
@@ -124,6 +134,28 @@ pub fn render_mermaid_ascii(
     source: &str,
     options: &AsciiRenderOptions,
 ) -> Result<String, RenderError> {
+    render_mermaid_ascii_controlled(source, options, &limits_control(&options.limits))
+}
+
+/// Like [`render_mermaid_ascii`], with a caller-supplied deadline and cancellation token
+/// replacing the configured timeout. Terminal padding is capped at 64 cells per setting.
+pub fn render_mermaid_ascii_controlled(
+    source: &str,
+    options: &AsciiRenderOptions,
+    control: &OperationControl,
+) -> Result<String, RenderError> {
+    control_cancelled(control)?;
+    check_source_size(source.trim(), &options.limits)?;
+    let result = render_terminal(source, options, control);
+    control_cancelled(control)?;
+    result
+}
+
+fn render_terminal(
+    source: &str,
+    options: &AsciiRenderOptions,
+    control: &OperationControl,
+) -> Result<String, RenderError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Err(RenderError::EmptySource);
@@ -146,7 +178,7 @@ pub fn render_mermaid_ascii(
             }
         };
         if let Some(chart) = parsed {
-            return crate::xychart::ascii::render(&chart, options);
+            return crate::xychart::ascii::render_controlled(&chart, options, control);
         }
     }
 
@@ -165,11 +197,11 @@ pub fn render_mermaid_ascii(
         TerminalOptions::unicode()
     }
     .with_color_mode(color_mode)
-    .with_graph_padding_x(options.padding_x)
-    .with_graph_padding_y(options.padding_y)
-    .with_node_padding_x(options.box_border_padding)
-    .with_sequence_participant_spacing(options.padding_x);
-    terminal.sequence_message_spacing = options.padding_y;
+    .with_graph_padding_x(options.padding_x.min(64))
+    .with_graph_padding_y(options.padding_y.min(64))
+    .with_node_padding_x(options.box_border_padding.min(64))
+    .with_sequence_participant_spacing(options.padding_x.min(64));
+    terminal.sequence_message_spacing = options.padding_y.min(64);
 
     if let Some(theme) = &options.theme {
         let mut palette = AsciiColorTheme::default();
@@ -195,34 +227,46 @@ pub fn render_mermaid_ascii(
         terminal = terminal.with_color_theme(palette);
     }
 
+    let configured = crate::engine::terminal_renderer(&options.limits)?;
+    let engine = configured.as_ref().unwrap_or_else(|| renderer());
     let render = |source: &str| {
-        renderer().render(RenderRequest::ascii(
+        engine.render(RenderRequest::ascii(
             source,
-            OperationControl::new(),
+            control.clone(),
             AsciiRequest {
                 options: terminal,
                 ..AsciiRequest::default()
             },
         ))
     };
-    let output = render(input.first())
-        .or_else(|error| {
-            // A crash or a layout failure is not something decoding entities can fix.
-            if !matches!(
-                error,
-                merman::RenderError::Parse(_) | merman::RenderError::NoDiagram
-            ) {
-                return Err(error);
-            }
-            match input.second() {
-                Some(decoded) => render(decoded).map_err(|_| error),
-                None => Err(error),
-            }
-        })
-        .map_err(|error| match error {
-            merman::RenderError::NoDiagram => RenderError::NoDiagramDetected,
-            error => RenderError::Engine(error.to_string()),
-        })?;
+    let classify = |error| match error {
+        merman::RenderError::NoDiagram => RenderError::NoDiagramDetected,
+        merman::RenderError::ResourceLimitExceeded(error) => {
+            RenderError::TooLarge(error.to_string())
+        }
+        error => crate::engine::engine_error(error),
+    };
+    let output = match render(input.first()) {
+        Ok(output) => output,
+        Err(error @ (merman::RenderError::Parse(_) | merman::RenderError::NoDiagram)) => {
+            let original = classify(error);
+            let Some(decoded) = input
+                .second()
+                .filter(|_| !crate::engine::stops_retry(&original))
+            else {
+                return Err(original);
+            };
+            render(decoded).map_err(|error| {
+                let retry = classify(error);
+                if crate::engine::stops_retry(&retry) {
+                    retry
+                } else {
+                    original
+                }
+            })?
+        }
+        Err(error) => return Err(classify(error)),
+    };
 
     match output {
         RenderOutput::Ascii(Some(output)) => {

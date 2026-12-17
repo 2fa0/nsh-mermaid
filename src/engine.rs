@@ -92,14 +92,20 @@ pub(crate) fn effective_max_edges(max_edges: Option<usize>) -> u64 {
 pub(crate) fn renderer() -> &'static Renderer {
     static RENDERER: OnceLock<Renderer> = OnceLock::new();
     RENDERER.get_or_init(|| {
-        let defaults = MermaidConfig::from_value(serde_json::json!({
-            "maxEdges": DEFAULT_MAX_EDGES
-        }));
-        let builder = Renderer::builder().with_site_config(defaults);
-        #[cfg(feature = "fast")]
-        let builder = builder.fast_defaults();
-        builder.build().expect("default renderer config is valid")
+        build_renderer(
+            MermaidConfig::empty_object(),
+            Some(DEFAULT_MAX_EDGES),
+            false,
+        )
+        .expect("default renderer config is valid")
     })
+}
+
+pub(crate) fn terminal_renderer(limits: &RenderLimits) -> Result<Option<Renderer>, RenderError> {
+    if limits.max_edges == Some(DEFAULT_MAX_EDGES) {
+        return Ok(None);
+    }
+    build_renderer(MermaidConfig::empty_object(), limits.max_edges, false).map(Some)
 }
 
 /// Internal render failure carrying both the [`RenderError`] and any structured [`Diagnostic`]
@@ -126,12 +132,6 @@ impl From<RenderError> for RenderFailure {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CachePolicy {
-    UseCache,
-    BypassCache,
-}
-
 /// Renders Mermaid source to SVG using full [`RenderOptions`] and the in-memory LRU cache.
 ///
 /// The source is admitted against [`RenderOptions::limits`] first, then the cache is consulted;
@@ -152,8 +152,7 @@ pub fn render_mermaid_shared(
     source: &str,
     options: &RenderOptions,
 ) -> Result<Arc<RenderedDiagram>, RenderError> {
-    render_mermaid_internal(source, options, None, CachePolicy::UseCache)
-        .map_err(|failure| failure.error)
+    render_mermaid_internal(source, options, None).map_err(|failure| failure.error)
 }
 
 /// [`render_mermaid_shared`], rendering under `control` so a caller can cancel or time it out.
@@ -178,7 +177,7 @@ pub fn render_mermaid_shared_controlled_diagnosed(
     options: &RenderOptions,
     control: &OperationControl,
 ) -> Result<Arc<RenderedDiagram>, RenderFailure> {
-    render_mermaid_internal(source, options, Some(control), CachePolicy::UseCache)
+    render_mermaid_internal(source, options, Some(control))
 }
 
 /// The cached diagram for this request after the same admission a fresh render gets, or `None`.
@@ -190,11 +189,7 @@ pub fn cached_mermaid(
     source: &str,
     options: &RenderOptions,
 ) -> Result<Option<Arc<RenderedDiagram>>, RenderError> {
-    let trimmed = source.trim();
-    if trimmed.is_empty() {
-        return Err(RenderError::EmptySource);
-    }
-    check_source_size(trimmed, &options.limits)?;
+    let trimmed = admit(source, options, None)?;
     match cache::get(trimmed, options) {
         Some(hit) => {
             check_cached_output(&hit, &options.limits)?;
@@ -209,8 +204,7 @@ pub fn render_mermaid_uncached(
     source: &str,
     options: &RenderOptions,
 ) -> Result<RenderedDiagram, RenderError> {
-    render_mermaid_internal(source, options, None, CachePolicy::BypassCache)
-        .map(|diagram| (*diagram).clone())
+    render_fresh(source, admit(source, options, None)?, options, None)
         .map_err(|failure| failure.error)
 }
 
@@ -221,42 +215,52 @@ pub fn render_mermaid_uncached_controlled(
     options: &RenderOptions,
     control: &OperationControl,
 ) -> Result<RenderedDiagram, RenderError> {
-    render_mermaid_internal(source, options, Some(control), CachePolicy::BypassCache)
-        .map(|diagram| (*diagram).clone())
-        .map_err(|failure| failure.error)
+    render_fresh(
+        source,
+        admit(source, options, Some(control))?,
+        options,
+        Some(control),
+    )
+    .map_err(|failure| failure.error)
 }
 
-/// Unified render pipeline behind cached, controlled, and uncached entry points.
-///
-/// Admission order:
-/// 1. Empty source -> [`RenderError::EmptySource`]
-/// 2. Caller cancellation / expired control -> [`RenderError::Cancelled`] / [`RenderError::Timeout`]
-/// 3. Source size limit -> [`RenderError::SourceTooLarge`]
-/// 4. Cache lookup (when enabled)
-/// 5. Cached output limit check -> [`RenderError::OutputTooLarge`] / [`RenderError::TooLarge`]
-/// 6. Fresh render under deadline/control (and cache insert when enabled)
-fn render_mermaid_internal(
-    source: &str,
+fn admit<'a>(
+    source: &'a str,
     options: &RenderOptions,
     caller_control: Option<&OperationControl>,
-    cache_policy: CachePolicy,
-) -> Result<Arc<RenderedDiagram>, RenderFailure> {
+) -> Result<&'a str, RenderError> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
-        return Err(RenderFailure::from_error(RenderError::EmptySource));
+        return Err(RenderError::EmptySource);
     }
     if let Some(ctrl) = caller_control {
         control_cancelled(ctrl)?;
     }
     check_source_size(trimmed, &options.limits)?;
 
-    if cache_policy == CachePolicy::UseCache
-        && let Some(hit) = cache::get(trimmed, options)
-    {
+    Ok(trimmed)
+}
+
+fn render_mermaid_internal(
+    source: &str,
+    options: &RenderOptions,
+    caller_control: Option<&OperationControl>,
+) -> Result<Arc<RenderedDiagram>, RenderFailure> {
+    let trimmed = admit(source, options, caller_control)?;
+    if let Some(hit) = cache::get(trimmed, options) {
         check_cached_output(&hit, &options.limits)?;
         return Ok(hit);
     }
+    let diagram = render_fresh(source, trimmed, options, caller_control)?;
+    Ok(cache::insert(trimmed, options, Arc::new(diagram)))
+}
 
+fn render_fresh(
+    source: &str,
+    trimmed: &str,
+    options: &RenderOptions,
+    caller_control: Option<&OperationControl>,
+) -> Result<RenderedDiagram, RenderFailure> {
     let owned_control;
     let run_control = match caller_control {
         Some(ctrl) => ctrl,
@@ -267,17 +271,7 @@ fn render_mermaid_internal(
     };
     control_cancelled(run_control)?;
 
-    let rendered = Arc::new(render_mermaid_uncached_internal(
-        source,
-        trimmed,
-        options,
-        run_control,
-    )?);
-    Ok(if cache_policy == CachePolicy::UseCache {
-        cache::insert(trimmed, options, rendered)
-    } else {
-        rendered
-    })
+    render_mermaid_uncached_internal(source, trimmed, options, run_control)
 }
 
 fn render_mermaid_uncached_internal(
@@ -340,10 +334,7 @@ fn render_mermaid_uncached_internal(
     ) {
         Ok(prepared) => prepared,
         Err(original) => {
-            if matches!(
-                original.error,
-                RenderError::Cancelled | RenderError::Timeout | RenderError::TooLarge(_)
-            ) {
+            if stops_retry(&original.error) {
                 return Err(original);
             }
             match input.second() {
@@ -357,7 +348,13 @@ fn render_mermaid_uncached_internal(
                         input.faithful(),
                         control,
                     )
-                    .map_err(|_| original)?
+                    .map_err(|retry| {
+                        if stops_retry(&retry.error) {
+                            retry
+                        } else {
+                            original
+                        }
+                    })?
                 }
                 None => return Err(original),
             }
@@ -680,9 +677,16 @@ fn is_flowchart_edge_limit_error(message: &str) -> bool {
     body.starts_with("Flowchart edge limit exceeded:")
 }
 
+pub(crate) fn stops_retry(error: &RenderError) -> bool {
+    matches!(
+        error,
+        RenderError::Cancelled | RenderError::Timeout | RenderError::TooLarge(_)
+    )
+}
+
 /// Merman's errors keep their message; a cooperative stop maps directly to `Timeout` or
 /// `Cancelled` and a flowchart `maxEdges` rejection maps to `TooLarge`.
-fn engine_error(err: merman::RenderError) -> RenderError {
+pub(crate) fn engine_error(err: merman::RenderError) -> RenderError {
     match err {
         merman::RenderError::Cancelled(cancelled) => cancelled_error(cancelled),
         merman::RenderError::Parse(ref diagnostic) => {
@@ -726,10 +730,6 @@ fn renderer_with_defaults(
         ),
         None => MermaidConfig::empty_object(),
     };
-    defaults.set_value(
-        "maxEdges",
-        serde_json::json!(effective_max_edges(options.limits.max_edges)),
-    );
     if let Some(size) = font_size {
         defaults.set_value("fontSize", serde_json::json!(size));
         defaults.set_value(
@@ -756,6 +756,18 @@ fn renderer_with_defaults(
         }
     }
 
+    build_renderer(defaults, options.limits.max_edges, use_dagre).map(Some)
+}
+
+fn build_renderer(
+    mut defaults: MermaidConfig,
+    max_edges: Option<usize>,
+    use_dagre: bool,
+) -> Result<Renderer, RenderError> {
+    defaults.set_value(
+        "maxEdges",
+        serde_json::json!(effective_max_edges(max_edges)),
+    );
     let builder = Renderer::builder().with_site_config(defaults);
     #[cfg(feature = "fast")]
     let builder = builder.fast_defaults();
@@ -768,7 +780,6 @@ fn renderer_with_defaults(
     };
     builder
         .build()
-        .map(Some)
         .map_err(|err| RenderError::Engine(err.to_string()))
 }
 
@@ -798,17 +809,9 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
     #[test]
     fn admission_priority_order_is_unified_and_cancellation_cannot_be_bypassed_by_cache() {
-        let _guard = test_lock();
-        clear_render_cache();
-
-        let source = "flowchart LR\n  A --> B";
+        let source = "flowchart LR\n  AdmissionA --> AdmissionB";
         let default_opts = RenderOptions::default();
 
         // Warm the cache first.
@@ -860,9 +863,9 @@ mod tests {
         );
 
         // 6. Cache miss (or uncached) with zero timeout returns Timeout.
-        clear_render_cache();
         assert_eq!(
-            render_mermaid_shared(source, &zero_timeout).unwrap_err(),
+            render_mermaid_shared("flowchart LR\n ColdAdmission --> ColdMiss", &zero_timeout)
+                .unwrap_err(),
             RenderError::Timeout
         );
         assert_eq!(
@@ -873,10 +876,6 @@ mod tests {
 
     #[test]
     fn first_parse_failure_carries_diagnostic_without_fallback_reparse() {
-        let _guard = test_lock();
-        let _diag_guard = crate::diagnostic::lock_diagnose_counter();
-        clear_render_cache();
-
         let source = "\n\nflowchart LR\n  A[中文] --> B[broken\n";
         let opts = RenderOptions::default();
         let control = OperationControl::new();
@@ -907,18 +906,12 @@ mod tests {
         assert_eq!(resolved.line, Some(4));
         assert_eq!(resolved.column, Some(14));
 
-        // Release the write lock before invoking standalone `diagnose(source)`.
-        drop(_diag_guard);
         let standalone = crate::diagnostic::diagnose(source).expect("standalone diagnostic");
         assert_eq!(resolved, standalone);
     }
 
     #[test]
     fn success_cancel_timeout_and_limits_never_trigger_diagnostic_or_reparse() {
-        let _guard = test_lock();
-        let _diag_guard = crate::diagnostic::lock_diagnose_counter();
-        clear_render_cache();
-
         let before = crate::diagnostic::diagnose_parse_count();
 
         // Success

@@ -19,7 +19,7 @@ fn main() -> ExitCode {
     let options = RenderOptions::with_theme(MermaidTheme::ZincLight);
 
     match render_mermaid(source, &options) {
-        Ok(diagram) => match std::fs::write(&path, &diagram.svg()) {
+        Ok(diagram) => match std::fs::write(&path, diagram.svg()) {
             Ok(()) => {
                 println!(
                     "wrote {path} ({} x {} points)",

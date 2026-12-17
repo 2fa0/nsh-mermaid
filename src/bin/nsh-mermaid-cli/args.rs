@@ -6,7 +6,24 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nsh_mermaid::MermaidTheme;
+use nsh_mermaid::{MermaidTheme, RenderBudget, RenderLimits};
+
+pub fn parse_budget(value: &str) -> Result<RenderBudget, String> {
+    match value {
+        "default" => Ok(RenderBudget::Default),
+        "confirmed" => Ok(RenderBudget::Confirmed),
+        "offline" => Ok(RenderBudget::Offline),
+        _ => Err(format!(
+            "unknown budget `{value}`; use default, confirmed or offline"
+        )),
+    }
+}
+
+pub fn limits(budget: RenderBudget) -> RenderLimits {
+    let mut limits = budget.limits();
+    limits.timeout = Some(RENDER_TIMEOUT);
+    limits
+}
 
 /// How long one render may take before the CLI gives up.
 ///
@@ -70,6 +87,7 @@ render:
       --interactive        SVG only: hover tooltips on native XY charts
       --css-vars           SVG only: emit CSS variables for browser-side theme switching
       --transparent        omit the opaque canvas backdrop{transparent}
+      --budget <tier>      default | confirmed | offline (trusted input only)
       --color <mode>       terminal color: plain | auto | ansi16 | ansi256 | truecolor | html
 {png_font}  -h, --help               show this help
 
@@ -186,6 +204,7 @@ pub struct RenderArgs {
     pub format: Format,
     /// Set only when `--scale` was passed; only PNG has a use for it.
     pub scale: Option<f32>,
+    pub budget: RenderBudget,
     pub theme: MermaidTheme,
     pub transparent: bool,
     pub color: ColorChoice,
@@ -205,7 +224,11 @@ pub struct RenderArgs {
 impl Command {
     /// Parses `args` (without the program name).
     pub fn parse(args: &[String]) -> Result<Self, String> {
-        if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        let help_args = match args {
+            [command, rest @ ..] if command == "render" => rest,
+            _ => args,
+        };
+        if matches!(help_args, [flag] if flag == "-h" || flag == "--help") {
             return Ok(Self::Help);
         }
         // A version query is the whole command line, not a flag that skips validating the rest:
@@ -264,6 +287,7 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
     let mut output: Option<Output> = None;
     let mut format: Option<Format> = None;
     let mut scale: Option<f32> = None;
+    let mut budget = RenderBudget::Default;
     let mut theme: Option<MermaidTheme> = None;
     let mut transparent = false;
     let mut color: Option<ColorChoice> = None;
@@ -323,6 +347,10 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
                     return Err("`--scale` must be a finite positive number".to_string());
                 }
                 scale = Some(parsed);
+            }
+            "--budget" => {
+                index += 1;
+                budget = parse_budget(value(index, arg)?)?;
             }
             "--theme" => {
                 index += 1;
@@ -485,6 +513,7 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
         output,
         format,
         scale,
+        budget,
         theme: theme.unwrap_or(MermaidTheme::Default),
         transparent,
         color: color.unwrap_or_default(),

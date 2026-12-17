@@ -1109,3 +1109,16 @@ fn strict_mode_reports_too_large_for_flowchart_edge_budget_exceeded() {
     assert_eq!(replies[0]["ok"], false);
     assert_eq!(replies[0]["errorCode"], "too_large", "{}", replies[0]);
 }
+
+#[test]
+fn large_syntax_errors_do_not_suggest_switching_formats() {
+    let source = format!("flowchart LR\n A[unclosed\n%% {}", "x".repeat(135000));
+    let output = run_with_input(
+        &["render", "-", "--format", "ascii", "--budget", "confirmed"],
+        &source,
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let message = stderr(&output);
+    assert!(message.contains("Unterminated"), "{message}");
+    assert!(!message.contains("cannot draw"), "{message}");
+}

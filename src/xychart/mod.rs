@@ -57,10 +57,10 @@ pub fn render_xychart_svg(
         palette,
         explicit_colors,
         options,
-        &OperationControl::new(),
+        &crate::engine::control(options),
     ) {
         Ok(outcome) => outcome,
-        // A fresh control is never cancelled; this arm only exists to keep the chained API.
+        // This API has no error channel. Use the controlled API to distinguish timeout.
         Err(_) => XychartOutcome::FallbackToMerman,
     }
 }

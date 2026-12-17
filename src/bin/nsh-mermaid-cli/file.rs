@@ -23,7 +23,11 @@ pub fn run(args: &RenderArgs) -> Result<(), String> {
     }
 
     let bytes = match args.format {
-        Format::Svg => render_svg(args, &source)?.into_bytes(),
+        Format::Svg => {
+            let diagram =
+                render_mermaid(&source, &options(args)?).map_err(|err| render_error(err, args))?;
+            return write_output(&args.output, diagram.svg().as_bytes());
+        }
         Format::Png => render_png(args, &source)?,
         Format::Unicode | Format::Ascii => terminal_text(args, &source)?.into_bytes(),
     };
@@ -141,7 +145,10 @@ fn diagram_colors(args: &RenderArgs) -> Result<Option<DiagramColors>, String> {
 fn render_error(err: RenderError, args: &RenderArgs) -> String {
     let can_raise_limit = match err {
         RenderError::SourceTooLarge { .. } | RenderError::OutputTooLarge { .. } => true,
-        RenderError::TooLarge(_) => matches!(args.format, Format::Svg | Format::Png),
+        RenderError::TooLarge(ref message) => {
+            matches!(args.format, Format::Svg | Format::Png)
+                || message.contains("Flowchart edge limit exceeded:")
+        }
         _ => false,
     };
     if can_raise_limit && args.budget == nsh_mermaid::RenderBudget::Default {
@@ -149,12 +156,6 @@ fn render_error(err: RenderError, args: &RenderArgs) -> String {
     } else {
         err.to_string()
     }
-}
-
-fn render_svg(args: &RenderArgs, source: &str) -> Result<String, String> {
-    render_mermaid(source, &options(args)?)
-        .map(|diagram| diagram.svg().to_owned())
-        .map_err(|err| render_error(err, args))
 }
 
 #[cfg(feature = "png")]
@@ -208,7 +209,7 @@ fn terminal_text(args: &RenderArgs, source: &str) -> Result<String, String> {
     }
 
     let mut text = render_mermaid_ascii(source, &options).map_err(|err| match err {
-        RenderError::Engine(_) if nsh_mermaid::diagnose(source).is_none() => format!(
+        RenderError::Engine(ref message) if message.starts_with("ASCII rendering does not support diagram type ") => format!(
             "{err}\nthe terminal renderer cannot draw this diagram type; use `--format svg`{} instead",
             if cfg!(feature = "png") { " or `--format png`" } else { "" }
         ),

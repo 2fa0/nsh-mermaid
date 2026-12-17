@@ -384,3 +384,76 @@ fn terminal_grouped_bars_keep_each_category_to_its_own_rows() {
         .count();
     assert_eq!(bar_rows, 30, "{output}");
 }
+
+#[test]
+fn terminal_limits_cover_merman_and_native_charts() {
+    use nsh_mermaid::{OperationControl, render_mermaid_ascii_controlled};
+    for source in ["flowchart LR\n A-->B", "xychart-beta\n bar [2,3]"] {
+        let mut options = AsciiRenderOptions::default();
+        let control = OperationControl::new();
+        control.cancel();
+        assert!(matches!(
+            render_mermaid_ascii_controlled(source, &options, &control),
+            Err(RenderError::Cancelled)
+        ));
+        options.limits.max_source_bytes = Some(4);
+        assert!(matches!(
+            render_mermaid_ascii(source, &options),
+            Err(RenderError::SourceTooLarge { .. })
+        ));
+        options.limits.max_source_bytes = None;
+        options.limits.timeout = Some(std::time::Duration::ZERO);
+        assert!(matches!(
+            render_mermaid_ascii(source, &options),
+            Err(RenderError::Timeout)
+        ));
+    }
+}
+
+#[test]
+fn excessive_terminal_padding_is_clamped() {
+    let draw = |n| {
+        render_mermaid_ascii(
+            "flowchart LR\n A-->B",
+            &AsciiRenderOptions::default()
+                .padding_x(n)
+                .padding_y(n)
+                .box_border_padding(n),
+        )
+        .unwrap()
+    };
+    assert_eq!(draw(usize::MAX), draw(64));
+}
+
+#[test]
+fn terminal_edges_obey_the_caller_even_after_entity_decoding() {
+    for source in ["flowchart LR\n A --> B", "flowchart LR\n A --&gt; B"] {
+        let mut options = AsciiRenderOptions::default();
+        options.limits.max_edges = Some(0);
+        assert!(matches!(
+            render_mermaid_ascii(source, &options),
+            Err(RenderError::TooLarge(_))
+        ));
+        options.limits.max_edges = Some(1);
+        render_mermaid_ascii(source, &options).unwrap();
+    }
+}
+
+#[test]
+fn large_terminal_budgets_reach_the_syntax_after_the_default_edge_limit() {
+    // Stop during parsing so the independent ASCII layout budget cannot mask the result.
+    let source = format!("flowchart LR\n{} A[unclosed", " A --> B\n".repeat(1001));
+    for (budget, limited) in [
+        (nsh_mermaid::RenderBudget::Default, true),
+        (nsh_mermaid::RenderBudget::Confirmed, false),
+        (nsh_mermaid::RenderBudget::Offline, false),
+    ] {
+        let options = AsciiRenderOptions::default().limits(budget.limits());
+        let error = render_mermaid_ascii(&source, &options).unwrap_err();
+        if limited {
+            assert!(matches!(error, RenderError::TooLarge(_)), "{error}");
+        } else {
+            assert!(error.to_string().contains("Unterminated"), "{error}");
+        }
+    }
+}

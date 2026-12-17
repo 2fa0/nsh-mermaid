@@ -107,8 +107,12 @@ pub(crate) fn parse_input(source: &str) -> Option<ParseInput<'_>> {
     let family = detect_diagram_type(trimmed);
     let normalized = normalize_flowchart_quotes(trimmed, family);
     let faithful = normalized == trimmed;
-    let decoded = decode_mermaid_source(&normalized, family);
-    let second = (decoded != normalized.as_ref()).then_some(std::borrow::Cow::Owned(decoded));
+    let second = if normalized.contains('&') {
+        let decoded = decode_entities(&normalized, family == DiagramType::Flowchart);
+        (decoded != normalized.as_ref()).then_some(std::borrow::Cow::Owned(decoded))
+    } else {
+        None
+    };
 
     Some(ParseInput {
         first: normalized,
@@ -121,10 +125,6 @@ pub(crate) fn parse_input(source: &str) -> Option<ParseInput<'_>> {
 /// `&#NNN;`, `&#xHHH;`) that may leak from Markdown parsers before Mermaid parsing.
 pub fn decode_xml_entities(input: &str) -> String {
     decode_entities(input, false)
-}
-
-pub(crate) fn decode_mermaid_source(input: &str, family: DiagramType) -> String {
-    decode_entities(input, family == DiagramType::Flowchart)
 }
 
 fn decode_entities(input: &str, preserve_quoted: bool) -> String {

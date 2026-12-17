@@ -64,6 +64,19 @@ const ASCII: Glyphs = Glyphs {
 /// with thousands of categories times thousands of series would otherwise ask for gigabytes and
 /// die in the allocator.
 pub fn render(chart: &XYChart, options: &AsciiRenderOptions) -> Result<String, RenderError> {
+    render_controlled(
+        chart,
+        options,
+        &crate::engine::limits_control(&options.limits),
+    )
+}
+
+pub(crate) fn render_controlled(
+    chart: &XYChart,
+    options: &AsciiRenderOptions,
+    control: &crate::OperationControl,
+) -> Result<String, RenderError> {
+    crate::engine::control_cancelled(control)?;
     let glyphs = if options.use_ascii { &ASCII } else { &UNICODE };
     let theme = options.theme.clone().unwrap_or_default();
     let mut series_colors = monochromatic_series_hexes(
@@ -80,9 +93,9 @@ pub fn render(chart: &XYChart, options: &AsciiRenderOptions) -> Result<String, R
     };
     let color_mode = effective_mode(options.color_mode);
     if chart.horizontal {
-        render_horizontal(chart, glyphs, &colors, color_mode)
+        render_horizontal(chart, glyphs, &colors, color_mode, control)
     } else {
-        render_vertical(chart, glyphs, &colors, color_mode)
+        render_vertical(chart, glyphs, &colors, color_mode, control)
     }
 }
 
@@ -189,6 +202,7 @@ fn render_vertical(
     glyphs: &Glyphs,
     palette: &Palette<'_>,
     color_mode: ColorMode,
+    control: &crate::OperationControl,
 ) -> Result<String, RenderError> {
     let data_count = chart.data_count();
     if data_count == 0 {
@@ -260,6 +274,7 @@ fn render_vertical(
         content_w = content_w.max(start + str_display_width(title));
     }
     let (total_w, total_h) = canvas_size(total_w, total_h, content_w)?;
+    crate::engine::control_cancelled(control)?;
     let mut canvas = chart_canvas(total_w, total_h);
 
     if let Some(title) = &chart.title {
@@ -334,6 +349,7 @@ fn render_vertical(
         let baseline = bar_baseline(range.0, range.1);
         let base_step = value_to_step(baseline, range, plot_h);
         for (bar_index, (color_index, data)) in bar_series.iter().enumerate() {
+            crate::engine::control_cancelled(control)?;
             for (index, value) in data.iter().enumerate() {
                 // A bar exactly on the baseline has no height; drawing one cell for it made a
                 // zero bar indistinguishable from a small positive one.
@@ -367,6 +383,7 @@ fn render_vertical(
 
     // Lines: staircase routing with rounded corners.
     for (color_index, data) in line_series_of(chart) {
+        crate::engine::control_cancelled(control)?;
         if data.is_empty() {
             continue;
         }
@@ -384,6 +401,7 @@ fn render_vertical(
         );
     }
 
+    crate::engine::control_cancelled(control)?;
     Ok(canvas.render_to_string(palette.theme, color_mode))
 }
 
@@ -392,6 +410,7 @@ fn render_horizontal(
     glyphs: &Glyphs,
     palette: &Palette<'_>,
     color_mode: ColorMode,
+    control: &crate::OperationControl,
 ) -> Result<String, RenderError> {
     let data_count = chart.data_count();
     if data_count == 0 {
@@ -460,6 +479,7 @@ fn render_horizontal(
         plot_w += 1;
     };
     let value_to_col = |value: f64| value_to_step(value, range, plot_w) + plot_left;
+    crate::engine::control_cancelled(control)?;
     let mut canvas = chart_canvas(total_w, total_h);
 
     if let Some(title) = &chart.title {
@@ -526,6 +546,7 @@ fn render_horizontal(
         let baseline = bar_baseline(range.0, range.1);
         let base_col = value_to_col(baseline);
         for (bar_index, (color_index, data)) in bar_series.iter().enumerate() {
+            crate::engine::control_cancelled(control)?;
             for (index, value) in data.iter().enumerate() {
                 // A bar exactly on the baseline has no length; see the vertical renderer.
                 if *value == baseline {
@@ -550,6 +571,7 @@ fn render_horizontal(
     }
 
     for (color_index, data) in line_series_of(chart) {
+        crate::engine::control_cancelled(control)?;
         if data.is_empty() {
             continue;
         }
@@ -567,6 +589,7 @@ fn render_horizontal(
         );
     }
 
+    crate::engine::control_cancelled(control)?;
     Ok(canvas.render_to_string(palette.theme, color_mode))
 }
 
