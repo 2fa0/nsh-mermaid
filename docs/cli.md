@@ -68,7 +68,7 @@ nsh-mermaid-cli render chart.mmd --format svg --interactive
 
 ### 选择渲染预算
 
-以下预算选项适用于开发版。文件模式使用 `nsh-mermaid-cli render diagram.mmd --format svg --budget confirmed`。单次 JSON 和 Worker 在请求中传入 `"budget": "confirmed"`。省略时使用 `default`，未知档位会报错。
+文件模式使用 `nsh-mermaid-cli render diagram.mmd --format svg --budget confirmed`。单次 JSON 和 Worker 在请求中传入 `"budget": "confirmed"`。省略时使用 `default`，未知档位会报错。
 
 | 档位 | 去除首尾空白后的源码 | SVG 大小 | SVG 节点数 | SVG 画布面积 | 流程图边数 |
 | --- | --- | --- | --- | --- | --- |

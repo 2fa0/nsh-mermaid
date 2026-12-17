@@ -194,7 +194,7 @@ jobs:
           set -euo pipefail
           cargo package --locked --allow-dirty --list > list.txt
           cat list.txt
-          for excluded in examples/demo/ docs/refactoring-plan.md; do
+          for excluded in examples/demo/; do
             if grep -q "^$excluded" list.txt; then
               echo "::error::$excluded must not be packaged"
               exit 1

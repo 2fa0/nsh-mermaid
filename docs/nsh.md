@@ -11,7 +11,7 @@
 在 NSH 应用目录添加依赖：
 
 ```bash
-nsh add github:2fa0/nsh-mermaid@0.7.0
+nsh add github:2fa0/nsh-mermaid@0.8.0
 ```
 
 或在 `nsh.json` 中引用本地源码：
@@ -76,7 +76,7 @@ export function AgentDiagram({ code }: { code: string }) {
 `<MermaidViewer>` 会根据 `onError` 返回的 `kind` 字段自动渲染对应的操作按钮（流式生成期间不弹出）：
 
 - `parse`：提供 **View source** 与 **Copy source**，并显示出错行列号。
-- `source_too_large` / `output_too_large` / `too_large`：提供 **Render anyway**，把这张图换到确认档预算（512 KiB 源码 / 16 MiB SVG / 96 MP 画布 / 2,000 节点 / 10 秒）重绘。预算被抬高，但没有被取消——模型写的围栏始终算不可信输入。
+- `source_too_large` / `output_too_large` / `too_large`：提供 **Render anyway**，把这张图换到确认档预算（512 KiB 源码 / 16 MiB SVG / 96 MP 画布 / 2,000 节点 / 4,000 流程图边 / 10 秒）重绘。预算被抬高，但没有被取消——模型写的围栏始终算不可信输入。
 - `timeout` / `engine` / `cancelled` / `queue_full` / `queue_timeout`：提供 **Retry**（递增内部版本重新提交渲染）。`queue_*` 表示这次根本没开始解析：队列满或排队太久，等列表安静下来再试即可。
 
 ## 2. 接入 `nsh/base` `<TextView>`（Markdown 代码块）
@@ -167,7 +167,7 @@ export function StreamingDiagram({
 - **防抖与最大等待窗口**：`streaming={true}` 时，半截无法解析的源码会保留上一张有效图表而不闪错误；静默期默认 `150 ms`，持续流式输出时最多每 `max(600 ms, debounceMs)` 提交一次预览；`streaming` 变为 `false` 时立即提交最终文本。
 - **消息隔离**：`streamId` 变化时会清空旧图；如果两条消息碰巧包含相同源码，传入每次写入递增的 `streamVersion` 可让新块立即渲染。
 - **双色 Mono 模式**：传入 `theme="base"` 与 `colors={{ bg: "#0a1628", fg: "#60a5fa" }}` 即可自动派生完整色板；或用 `fromShikiTheme(theme)` 从 VS Code / Shiki 主题提取配色。
-- **绕过预算**：传入 `bypassLimits={true}` 会把这张图升到确认档（512 KiB 源码 / 16 MiB SVG / 96 MP 画布 / 2,000 节点 / 10 秒），而不是取消限制；只有 Rust 侧的 `RenderLimits::offline()` 才是无上限。
+- **绕过预算**：传入 `bypassLimits={true}` 会把这张图升到确认档（512 KiB 源码 / 16 MiB SVG / 96 MP 画布 / 2,000 节点 / 4,000 流程图边 / 10 秒），而不是取消限制；只有 Rust 侧的 `RenderLimits::offline()` 才是无上限。
 
 ## 4. 按需导出桥（`MermaidBridge`）
 

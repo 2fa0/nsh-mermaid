@@ -29,12 +29,14 @@
 
 | 使用场景 | 安装方式 | 详细文档 |
 | --- | --- | --- |
-| **NSH 原生应用 / AI 对话界面**（`<MermaidViewer>`、`<TextView>`、流式防抖、SVG/PNG 导出） | `nsh add github:2fa0/nsh-mermaid@0.7.0` | [NSH 集成指南](docs/nsh.md) |
-| **纯 Rust 无头库**（SVG、Data URI、PNG、终端 Unicode/ASCII） | `nsh-mermaid = { version = "0.7", default-features = false, features = ["fast"] }` | [Rust 快速开始](docs/quickstart-rust.md) |
+| **NSH 原生应用 / AI 对话界面**（`<MermaidViewer>`、`<TextView>`、流式防抖、SVG/PNG 导出） | `nsh add github:2fa0/nsh-mermaid@0.8.0` | [NSH 集成指南](docs/nsh.md) |
+| **纯 Rust 无头库**（SVG、Data URI、PNG、终端 Unicode/ASCII） | `nsh-mermaid = { version = "0.8", default-features = false, features = ["fast"] }` | [Rust 快速开始](docs/quickstart-rust.md) |
 | **独立 CLI / 跨语言 Worker**（命令行导出、Go / Python / Node.js 调用） | 下载 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 或 `--features "fast,cli,png"` | [CLI 与 Worker 指南](docs/cli.md) |
 
 - **默认兼容 `resvg`**：采用 `SvgPipeline::resvg_safe()` 避免 `<foreignObject>`，纯 Rust sRGB 混色，自动扩展 `viewBox` 防裁切，支持透明画布。
-- **面向 AI 流式与高并发**：流式防抖保留上一张有效图；全局有界 `RenderScheduler`（按 `RenderPriority` 出队、合并相同请求、订阅者计数取消、排队超时与结构化 `QueueFull`）；64 条 / 16 MiB 零拷贝 LRU 缓存（`Arc`）与默认 128 KiB / 4 MiB / 24 MP / 500 节点 / 2s 的分档资源预算（「Render anyway」升到确认档而不是取消上限）。
+- **共享 SVG 与低内存开销**：`RenderedDiagram` 以 `Arc<String>` 共享 SVG 内容，Data URI 改为按需调用 `to_data_uri()` 生成，减少大图复制与缓存占用；组件重绘在仅变更布局尺寸时复用图片源。
+- **面向 AI 流式与高并发**：流式防抖保留上一张有效图；全局有界 `RenderScheduler`（按 `RenderPriority` 出队、合并相同请求、订阅者计数取消、排队超时与结构化 `QueueFull`）；64 条 / 16 MiB 零拷贝 LRU 缓存（`Arc`）与默认 128 KiB / 4 MiB / 24 MP / 500 节点 / 1,000 流程图边 / 2s 的分档资源预算（「Render anyway」升到确认档而不是取消上限），终端渲染同样遵守默认预算与取消控制。
+- **CLI 分档预算与稳定性**：CLI 和 JSON Worker 支持 `--budget default|confirmed|offline`；修复多系列 XY Chart 图例裁切、ANSI16 颜色丢失、非有限样式值与流式单行围栏闭合标识抖动。
 - **自有原生 XY Chart 管线**：`xychart-beta` 走圆角柱、平滑曲线、点阵网格与同色系色板，支持 Web CSS 变量换肤与纯 CSS `:hover` 气泡。
 
 ---
@@ -83,7 +85,7 @@ export function DiagramCard({ code }: { code: string }) {
 
 ```toml
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.7.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.8.0", default-features = false, features = ["fast"] }
 ```
 
 ```rust
@@ -94,12 +96,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "flowchart LR\n  A[输入] --> B[渲染] --> C[完成]",
         &RenderOptions::default(),
     )?;
-    std::fs::write("diagram.svg", &diagram.svg)?;
+    std::fs::write("diagram.svg", diagram.svg())?;
     Ok(())
 }
 ```
 
-以上代码适用于 `0.7.0`。使用 `main` 时，写文件改用 `std::fs::write("diagram.svg", diagram.svg())?`。其他接口变更见[迁移说明](CHANGELOG.md)。
+> **从 0.7 升级到 0.8**：`RenderedDiagram` 改为通过 `svg()` / `width()` / `height()` 访问内容与尺寸，Data URI 改为按需调用 `to_data_uri()`；`AsciiRenderOptions` 新增 `limits` 字段。详见[升级指南](CHANGELOG.md)。
 
 > PNG 导出（`png` feature）、终端 ASCII/Unicode、Shiki 主题 JSON、XY Chart 与资源预算配置见 [Rust 快速开始](docs/quickstart-rust.md)。
 
@@ -148,7 +150,7 @@ nsh-mermaid-cli --worker
 - [Rust 快速开始](docs/quickstart-rust.md)：无头 SVG / PNG / 终端渲染、Shiki 主题、XY Chart、常见问题
 - [CLI 与 Worker 指南](docs/cli.md)：预编译下载、文件/管道参数、NDJSON Worker 与 `strict` 诊断协议
 - [兼容性清单](docs/compatibility.md)：图表类型覆盖、样例矩阵、人工视觉对照与字体说明
-- [变更记录与升级指南](CHANGELOG.md)：各版本变更与破坏性升级迁移说明（含 `0.6 -> 0.7`）
+- [变更记录与升级指南](CHANGELOG.md)：各版本变更与破坏性升级迁移说明（含 `0.7 -> 0.8`）
 
 ### Cargo Features
 

@@ -1,6 +1,6 @@
 # 用 Rust 生成第一张 Mermaid 流程图
 
-准备好 Rust 1.97+ 和 Cargo，首次构建需要联网下载依赖。`rust-version` 是整包级声明，Cargo 不能按 feature 降级：只开无头引擎时依赖的最低版本是 1.95，但构建仍按 1.97 检查。下面固定使用 `0.7.0` 标签，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 main 上的开发版」。
+准备好 Rust 1.97+ 和 Cargo，首次构建需要联网下载依赖。`rust-version` 是整包级声明，Cargo 不能按 feature 降级：只开无头引擎时依赖的最低版本是 1.95，但构建仍按 1.97 检查。下面固定使用 `0.8.0` 标签，不需要 NSH、Node.js 或浏览器参与渲染。想跟 `main` 上还没发布的改动，见文末「用 `main` 上的开发版」。
 
 ## 1. 创建项目
 
@@ -12,7 +12,7 @@ cd mermaid-demo
 把下面一行加到 `Cargo.toml` 已有的 `[dependencies]` 下。已有同名依赖时，替换那一行。
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.7.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.8.0", default-features = false, features = ["fast"] }
 ```
 
 ## 2. 替换 src/main.rs
@@ -23,7 +23,7 @@ use nsh_mermaid::{RenderOptions, render_mermaid};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = "flowchart LR\nA[输入] --> B[渲染] --> C[完成]";
     let diagram = render_mermaid(source, &RenderOptions::default())?;
-    std::fs::write("diagram.svg", diagram.svg)?;
+    std::fs::write("diagram.svg", diagram.svg())?;
     println!("Saved diagram.svg");
     Ok(())
 }
@@ -60,7 +60,7 @@ let diagram = render_mermaid(source, &options)?;
 `to_png` 从 `0.4.0` 起提供，要显式打开 `png` feature：
 
 ```toml
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.7.0", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.8.0", default-features = false, features = ["fast", "png"] }
 ```
 
 ```rust
@@ -83,6 +83,8 @@ println!("{text}");
 
 `AsciiRenderOptions::default()` 是 Unicode 线框；`.use_ascii(true)` 换成纯 ASCII，`.color_mode(ColorMode::TrueColor)` 加颜色，`.color_mode(ColorMode::Auto)` 交给终端自己判断（重定向到文件时保持纯文本）。终端渲染器支持流程图、状态图、时序图、类图、ER 图、饼图、甘特图、思维导图和 XY 图，其它类型会直接报错而不是画半张。
 
+终端渲染默认接受去除首尾空白后不超过 128 KiB 的源码，流程图默认最多 1,000 条展开边，协作式超时为 2 秒；三项终端间距各自最多为 64 个字符单元。大图可用 `AsciiRenderOptions::default().limits(RenderBudget::Confirmed.limits())`。需要取消时，调用 `render_mermaid_ascii_controlled(source, &options, &control)`，并在 `OperationControl` 上设置截止时间（传入的 `control` 会接管超时设置）。
+
 ## 7. 不想装 Rust 依赖时
 
 `render` 子命令和 `--help` 从 `0.4.0` 起提供。发布包里带一个零依赖的命令行工具，stdin 进、文件出：
@@ -103,11 +105,7 @@ nsh-mermaid-cli render diagram.mmd --format unicode
 nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
 ```
 
-使用开发版时，把第 2 步中的 `diagram.svg` 字段访问改为 `diagram.svg()`。宽高通过 `width()`、`height()` 读取，按需调用 `to_data_uri()` 生成 URI。
-
-终端渲染默认接受去除首尾空白后不超过 128 KiB 的源码，协作式超时为 2 秒。流程图默认最多 1,000 条边。大图可用 `AsciiRenderOptions::default().limits(RenderBudget::Confirmed.limits())`。需要取消时，调用 `render_mermaid_ascii_controlled(source, &options, &control)`，并在 `OperationControl` 上设置截止时间。传入的 control 会接管超时设置。三项终端间距各自最多为 64 个字符单元。
-
-`main` 上的接口不保证向后兼容。各版本的破坏性升级与迁移写法（含 `0.6.0` 的 `RenderError` 新变体与 `MermaidViewProps` 字段增长）见 [CHANGELOG.md](../CHANGELOG.md)。
+`main` 上的接口不保证向后兼容。各版本的破坏性升级与迁移写法（含 `0.7 -> 0.8` 的 `RenderedDiagram` 访问器与 `AsciiRenderOptions::limits` 变更）见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## XY 图、主题 JSON 与浏览器换肤（0.4.0 起）
 

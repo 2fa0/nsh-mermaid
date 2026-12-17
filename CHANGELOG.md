@@ -1,14 +1,27 @@
 # 变更记录
 
-语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。`0.7.0` 包含破坏性 API 变更：`RenderError` 与 `RenderLimits` 已标 `#[non_exhaustive]`，此后新增失败类型或预算字段不再破坏下游，这是这一步的代价与目的。
+语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。`0.7.0` 是破坏性升级：`RenderError` 与 `RenderLimits` 标为 `#[non_exhaustive]`。`0.8.0` 是破坏性升级：`RenderedDiagram` 字段改为只读访问器并按需生成 Data URI，`AsciiRenderOptions` 新增 `limits` 字段。
 
-## 未发布
+## 0.8.0 — 2026-12-17
 
-- **Rust 接口迁移**　`RenderedDiagram` 改为共享 SVG。读取 `diagram.svg()`、`diagram.width()`、`diagram.height()`，需要独立持有 SVG 时使用 `diagram.svg_shared()`。原 `diagram.data_uri` 改为按需调用 `diagram.to_data_uri()`。手动构造改用 `RenderedDiagram::new(svg, width, height)?`，宽高必须为有限正数。
-- **流程图预算**　`RenderLimits` 新增 `max_edges`。完整字面量可补 `max_edges: Some(nsh_mermaid::DEFAULT_MAX_EDGES)`，也可在结构体末尾使用 `..Default::default()`。普通、确认和离线预算分别允许 1,000 条、4,000 条和不限边数，分组连线按展开后计数。
-- **兼容性**　`AsciiRenderOptions` 新增 `limits` 字段。使用完整结构体字面量的调用方需补上 `limits: Default::default()`。终端渲染默认限制源码为 128 KiB，超时为 2 秒，支持通过 `render_mermaid_ascii_controlled` 取消。
-- CLI 和 JSON 支持[选择渲染预算](docs/cli.md#选择渲染预算)。Worker 对空白行返回 JSON 错误，保留显式的 `id: null`。主题转换、渲染和诊断共享 panic 隔离范围。
-- 修复多系列 XY 图图例裁切、ANSI16 颜色丢失、非有限样式值、SVG 颜色引用和流式首行标识抖动。PNG 导出复用系统字体数据库。
+### 破坏性变更与迁移
+
+- **`RenderedDiagram` 改为共享 SVG 并移除常驻 `data_uri`**：`svg`、`width`、`height` 变为私有，读取改用 `diagram.svg()`、`diagram.width()`、`diagram.height()`；需要共享句柄时调用 `diagram.svg_shared()`（`Arc<String>`），不再在缓存条目里保留 Base64 URI，改为按需调用 `diagram.to_data_uri()`。手动构造改用 `RenderedDiagram::new(svg, width, height)?`，宽高必须为有限正数。
+- **`AsciiRenderOptions` 新增 `limits` 字段**：完整结构体字面量构造需补 `limits: Default::default()`（或改用 `AsciiRenderOptions::default().limits(...)`）。
+
+### 新增与变更
+
+- **流程图边数预算**：`RenderLimits` 新增 `max_edges`（默认档 `1,000` 条、确认档 `4,000` 条、离线档不限；分组连线按展开后计数），新增 `RenderOptions::max_edges()`、`DEFAULT_MAX_EDGES` 与 `CONFIRMED_MAX_EDGES`。因 `RenderLimits` 在 `0.7.0` 已标 `#[non_exhaustive]`，通过 `RenderBudget`、`Default` 或 builder 构造的调用方无需改写；但超过 `1,000` 条展开边的流程图在 `0.8.0` 默认档会返回 `RenderError::TooLarge`（行为变更）。
+- **终端渲染默认启用预算与取消**：默认限制去除首尾空白后的源码不超过 `128 KiB`、流程图展开边不超过 `1,000` 条、协作式超时 `2` 秒（行为变更），大图可通过 `AsciiRenderOptions::default().limits(RenderBudget::Confirmed.limits())` 放宽；新增 `render_mermaid_ascii_controlled()` 支持传入 `OperationControl` 取消或计时。
+- **CLI 与 JSON 支持选择渲染预算**：文件模式新增 `--budget default|confirmed|offline`，单次 JSON 与 NDJSON Worker 请求支持 `"budget"` 字段（省略时使用 `default`，未知档位报错），详见 [CLI 渲染预算文档](docs/cli.md#选择渲染预算)。
+- **视图重绘与导出优化**：组件分离渲染结果与展示状态，仅调整视图尺寸或布局参数时直接复用已提交图片源；PNG 导出复用系统字体数据库；SVG CSS 变量与样式重写、ASCII 画布（稀疏标记、调色板索引与内联 RGB 存色、复用行缓冲区）以及 XY Chart 画笔构造均降低临时分配；`RenderScheduler` 改由 `Arc`/`Weak` 管理并支持干净退出，TSX 拆出独立 `diagram` 模块消除循环导入。
+
+### 修复
+
+- 修复多系列 XY Chart 宽图例裁切与非有限视图边界处理；
+- 修复终端 ANSI16 颜色丢失、非有限样式值、SVG 颜色引用，以及流式单行围栏闭合时的身份抖动；
+- Worker 对空白行返回 `invalid_json` 错误，显式传入的 `"id": null` 在响应中原样保留；
+- 主题转换、渲染与诊断共享 panic 隔离范围，统一渲染准入顺序并在失败路径复用首次诊断。
 
 ## 0.7.0 — 2026-12-15
 

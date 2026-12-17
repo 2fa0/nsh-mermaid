@@ -29,12 +29,14 @@ Requires **Rust 1.97+**. `rust-version` is a package-level declaration that Carg
 
 | Use case | Install | Guide |
 | --- | --- | --- |
-| **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.7.0` | [NSH Integration Guide](docs/nsh.md) |
-| **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { version = "0.7", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
+| **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.8.0` | [NSH Integration Guide](docs/nsh.md) |
+| **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { version = "0.8", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
 | **Standalone CLI / worker** (terminal preview, CI export, Go / Python / Node.js) | Download [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) or `--features "fast,cli,png"` | [CLI & Worker Guide](docs/cli.md) |
 
 - **`resvg`-safe by default**: Uses `SvgPipeline::resvg_safe()` (no `<foreignObject>`), pure-Rust sRGB color mixing, automatic `viewBox` padding, and transparent canvas support.
-- **Built for AI streaming & concurrency**: Streaming debounce retains the last valid diagram; bounded `RenderScheduler` orders its queue by `RenderPriority`, deduplicates in-flight renders, cancels on last subscriber drop, and reports queue pressure as structured `QueueFull` / `QueueTimeout` errors; 64-entry / 16 MiB zero-copy `Arc` LRU cache with tiered budgets (128 KiB source / 4 MiB SVG / 24 MP canvas / 500 nodes / 2 s by default — "render anyway" raises them, it does not remove them).
+- **Shared SVG & low memory overhead**: `RenderedDiagram` shares SVG markup behind an `Arc<String>`, encodes Data URIs on demand via `to_data_uri()`, and reuses the submitted image source when only layout bounds change.
+- **Built for AI streaming & concurrency**: Streaming debounce retains the last valid diagram; bounded `RenderScheduler` orders its queue by `RenderPriority`, deduplicates in-flight renders, cancels on last subscriber drop, and reports queue pressure as structured `QueueFull` / `QueueTimeout` errors; 64-entry / 16 MiB zero-copy `Arc` LRU cache with tiered budgets (128 KiB source / 4 MiB SVG / 24 MP canvas / 500 nodes / 1,000 flowchart edges / 2 s by default — "render anyway" raises them, it does not remove them), enforced on terminal rendering too with cancellation support.
+- **CLI budget tiers & stability**: CLI and JSON Worker accept `--budget default|confirmed|offline`; fixes wide multi-series XY chart legend clipping, ANSI16 color loss, non-finite style values, and single-line streaming fence close identity churn.
 - **Native XY Chart pipeline**: Dedicated `xychart-beta` renderer with rounded bars, smooth curves, dot grid, monochromatic series palettes, plus optional CSS-variable web theming and pure-CSS `:hover` tooltips.
 
 ---
@@ -83,7 +85,7 @@ export function DiagramCard({ code }: { code: string }) {
 
 ```toml
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.7.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.8.0", default-features = false, features = ["fast"] }
 ```
 
 ```rust
@@ -94,12 +96,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "flowchart LR\n  A[Input] --> B[Render] --> C[Done]",
         &RenderOptions::default(),
     )?;
-    std::fs::write("diagram.svg", &diagram.svg)?;
+    std::fs::write("diagram.svg", diagram.svg())?;
     Ok(())
 }
 ```
 
-The example targets `0.7.0`. On `main`, write the SVG with `std::fs::write("diagram.svg", diagram.svg())?`. See the [migration notes](CHANGELOG.md) for other API changes.
+> **Upgrading from 0.7 to 0.8**: `RenderedDiagram` exposes `svg()`, `width()`, and `height()` accessors and generates Data URIs on demand via `to_data_uri()`; `AsciiRenderOptions` adds a `limits` field. See [CHANGELOG.md](CHANGELOG.md) for details.
 
 > PNG export (`png` feature), terminal ASCII/Unicode, Shiki theme JSON, XY charts, and render budgets: [docs/quickstart-rust.md](docs/quickstart-rust.md).
 
@@ -148,7 +150,7 @@ Also supports **Mono Mode** (derive a full palette from just `bg` + `fg`) and di
 - [Rust Quick Start](docs/quickstart-rust.md): headless SVG / PNG / terminal output, Shiki themes, XY charts, troubleshooting
 - [CLI & Worker Guide](docs/cli.md): prebuilt downloads, file/pipe options, NDJSON worker, `strict` diagnostic mode
 - [Compatibility Matrix](docs/compatibility.md): diagram coverage, runnable samples, visual checks, font notes
-- [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.6 -> 0.7`)
+- [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.7 -> 0.8`)
 
 ### Feature Flags
 

@@ -91,14 +91,14 @@ NSH 应用（需要原生组件和 `theme="auto"` 跟随深浅色）：
 
 ```toml
 [dependencies]
-nsh-mermaid = "0.7"
+nsh-mermaid = "0.8"
 ```
 
 纯 Rust 无头调用（不需要 NSH 运行时；要 PNG 再加 `png`）：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.7", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { version = "0.8", default-features = false, features = ["fast", "png"] }
 ```
 
 两段分开写是有意的：同一份 `[dependencies]` 里放两行 `nsh-mermaid` 会重复键，复制过来直接编译失败。
@@ -120,9 +120,18 @@ nsh-mermaid = { version = "0.7", default-features = false, features = ["fast", "
 - `RenderScheduler::schedule()` 保持原签名（等价于 `RenderPriority::Normal`），新增 `schedule_with_priority()`；导出桥改走同一个调度器，`MermaidBridge::get_svg()` / `export_png_base64()` 的签名不变。
 - 适配器新增 `resolveMermaidStreamId()` / `mermaidBlockAnchor()` / `isBlockStreaming()` 三个导出函数；`TextViewCodeBlock` 新增可选字段 `id` / `blockId` / `index` / `revision` / `closed`。默认渲染出的 `streamId` 从一条消息共用一个变成每块一个，宿主无需改动就能拿到新行为。
 
+### 0.8.0
+
+`MermaidViewProps` 与 TSX 组件属性保持不变；变化集中在 `RenderedDiagram`、流程图边数预算与终端渲染：
+
+- `RenderedDiagram` 改为共享 SVG（`Arc<String>`）并移除常驻 `data_uri` 字段：`diagram.svg` / `diagram.width` / `diagram.height` 改为 `diagram.svg()` / `diagram.width()` / `diagram.height()`（另提供 `svg_shared()`）；Data URI 按需调用 `diagram.to_data_uri()`；手动构造改用 `RenderedDiagram::new(svg, width, height)?`。
+- `RenderLimits` 新增 `max_edges` 字段（默认 1,000 条、确认档 4,000 条、离线档不限；分组连线按展开后计数），新增 `RenderOptions::max_edges()`。因 `RenderLimits` 在 0.7.0 已标 `#[non_exhaustive]`，通过 builder / `RenderBudget` / `Default` 构造的代码无需改动，但默认超过 1,000 条展开边的流程图在 0.8.0 会返回 `too_large`（行为变更）。
+- `AsciiRenderOptions` 新增公开字段 `limits`（完整结构体字面量需补 `limits: Default::default()`，或改用 `.limits(...)` builder）；终端渲染默认启用 128 KiB 源码 / 1,000 条展开边 / 2 秒预算，新增 `render_mermaid_ascii_controlled()`。
+- CLI 与 JSON 请求新增 `--budget` / `"budget"` 选项（`default` / `confirmed` / `offline`）。
+
 ### 关于 1.0 前的 API 稳定性
 
-Cargo 的默认版本约束 `"0.6"` 不会自动升级到 0.7.0。升级前请按上面的说明调整错误匹配和预算构造，再把依赖版本改为 `"0.7"`。
+Cargo 的默认版本约束 `"0.7"` 不会自动升级到 0.8.0。升级前请按上面的说明调整 `RenderedDiagram` 访问方式与 `AsciiRenderOptions` 构造，再把依赖版本改为 `"0.8"`。
 
 ## 发现差异怎么办
 
