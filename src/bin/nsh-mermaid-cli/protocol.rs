@@ -5,9 +5,11 @@
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use nsh_mermaid::diagnostic::resolve_failure_diagnostic;
+use nsh_mermaid::engine::{RenderFailure, render_mermaid_shared_controlled_diagnosed};
 use nsh_mermaid::{
     MermaidTheme, OperationControl, RenderError, RenderOptionOverrides, RenderOptions,
-    SvgColorMode, diagnose_with_control, from_shiki_theme_json, render_mermaid_shared_controlled,
+    SvgColorMode, from_shiki_theme_json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -146,11 +148,11 @@ impl RenderResponseJson {
 /// The error code and position a strict request gets for a failed render.
 fn strict_failure(
     code: &str,
-    err: &RenderError,
+    failure: RenderFailure,
     control: &OperationControl,
 ) -> (Option<String>, Option<u32>, Option<u32>) {
     let named = |name: &str| Some(name.to_string());
-    match err {
+    match &failure.error {
         RenderError::EmptySource => (named("empty_source"), None, None),
         RenderError::NoDiagramDetected => (named("no_diagram"), None, None),
         RenderError::SourceTooLarge { .. }
@@ -162,14 +164,16 @@ fn strict_failure(
         RenderError::QueueFull { .. } | RenderError::QueueTimeout { .. } => {
             (named("queue_busy"), None, None)
         }
-        RenderError::Engine(_) => match diagnose_with_control(code, control) {
-            Some(diagnostic) => (
-                diagnostic.code.or_else(|| named("render_error")),
-                diagnostic.line,
-                diagnostic.column,
-            ),
-            None => (named("render_error"), None, None),
-        },
+        RenderError::Engine(_) => {
+            match resolve_failure_diagnostic(code, &failure.error, failure.diagnostic, control) {
+                Some(diagnostic) => (
+                    diagnostic.code.or_else(|| named("render_error")),
+                    diagnostic.line,
+                    diagnostic.column,
+                ),
+                None => (named("render_error"), None, None),
+            }
+        }
         // `RenderError` is `#[non_exhaustive]`: a failure added later still gets a stable code
         // instead of breaking this match.
         _ => (named("render_error"), None, None),
@@ -281,15 +285,16 @@ fn process_request(req: RenderRequestJson) -> RenderResponseJson {
         font_size: req.font_size,
     });
 
-    match render_mermaid_shared_controlled(&req.code, &options, &control) {
+    match render_mermaid_shared_controlled_diagnosed(&req.code, &options, &control) {
         Ok(diagram) => RenderResponseJson::success(id, &diagram),
-        Err(err) => {
+        Err(failure) => {
+            let message = failure.error.to_string();
             let (error_code, line, column) = if strict {
-                strict_failure(&req.code, &err, &control)
+                strict_failure(&req.code, failure, &control)
             } else {
                 (None, None, None)
             };
-            RenderResponseJson::failure(id, err.to_string(), error_code, line, column)
+            RenderResponseJson::failure(id, message, error_code, line, column)
         }
     }
 }
@@ -486,12 +491,48 @@ mod tests {
     #[test]
     fn strict_failure_reports_render_cancelled_without_reparsing() {
         for err in [RenderError::Timeout, RenderError::Cancelled] {
-            let (code, line, column) =
-                strict_failure("flowchart LR\n  A[unclosed", &err, &OperationControl::new());
+            let failure = RenderFailure {
+                error: err,
+                diagnostic: None,
+            };
+            let (code, line, column) = strict_failure(
+                "flowchart LR\n  A[unclosed",
+                failure,
+                &OperationControl::new(),
+            );
             assert_eq!(code.as_deref(), Some("render_cancelled"));
             assert_eq!(line, None);
             assert_eq!(column, None);
         }
+    }
+
+    #[test]
+    fn worker_error_followed_by_success_never_leaks_previous_diagnostic() {
+        let err_json = serde_json::json!({
+            "id": 1,
+            "code": "\n\nflowchart LR\n  A[broken",
+            "strict": true,
+        });
+        let err_req: RenderRequestJson =
+            serde_json::from_value(err_json).expect("error request parses");
+        let err_resp = handle_request(err_req);
+        assert!(!err_resp.ok);
+        assert_eq!(err_resp.line, Some(4));
+        assert_eq!(err_resp.column, Some(4));
+        assert!(err_resp.error_code.is_some());
+
+        let ok_json = serde_json::json!({
+            "id": 2,
+            "code": "flowchart LR\n  A --> B",
+            "strict": true,
+        });
+        let ok_req: RenderRequestJson = serde_json::from_value(ok_json).expect("ok request parses");
+        let ok_resp = handle_request(ok_req);
+        assert!(ok_resp.ok);
+        assert!(ok_resp.error.is_none());
+        assert!(ok_resp.error_code.is_none());
+        assert!(ok_resp.line.is_none());
+        assert!(ok_resp.column.is_none());
     }
 
     /// §6: a worker line over the protocol cap is drained without being kept, and the request

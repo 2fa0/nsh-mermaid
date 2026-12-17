@@ -43,6 +43,25 @@ pub fn diagnose(source: &str) -> Option<Diagnostic> {
     diagnose_with_control(source, &control)
 }
 
+#[cfg(test)]
+static DIAGNOSE_PARSE_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+static DIAGNOSE_COUNTER_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+#[cfg(test)]
+pub(crate) fn diagnose_parse_count() -> usize {
+    DIAGNOSE_PARSE_CALLS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(crate) fn lock_diagnose_counter() -> std::sync::RwLockWriteGuard<'static, ()> {
+    DIAGNOSE_COUNTER_LOCK
+        .write()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
 /// [`diagnose`] under a caller's own control.
 ///
 /// A diagnostic belongs to the render that failed, so it must share that render's fate: the
@@ -60,12 +79,15 @@ pub fn diagnose_with_control(source: &str, control: &OperationControl) -> Option
         return None;
     }
 
-    // Byte offset of the parsed text inside `source`: the parse skips leading whitespace,
-    // which still counts for the caller's line and column.
-    let prefix = source.len() - source.trim_start().len();
-
     let input = parse_input(source)?;
     let renderer = crate::engine::renderer();
+
+    #[cfg(test)]
+    let _counter_guard = DIAGNOSE_COUNTER_LOCK
+        .read()
+        .unwrap_or_else(|p| p.into_inner());
+    #[cfg(test)]
+    DIAGNOSE_PARSE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     let error = prepare_error(renderer, input.first(), control)?;
     if let Some(decoded) = input.second()
@@ -75,16 +97,29 @@ pub fn diagnose_with_control(source: &str, control: &OperationControl) -> Option
         return None;
     }
 
+    from_merman_parse_error(source, trimmed, input.faithful(), &error)
+}
+
+/// Builds a structured [`Diagnostic`] directly from Merman's first parse error without re-parsing.
+pub(crate) fn from_merman_parse_error(
+    source: &str,
+    trimmed: &str,
+    faithful: bool,
+    error: &merman::RenderError,
+) -> Option<Diagnostic> {
     let merman::RenderError::Parse(diagnostic) = error else {
         return None;
     };
 
+    // Byte offset of the parsed text inside `source`: the parse skips leading whitespace,
+    // which still counts for the caller's line and column.
+    let prefix = source.len() - source.trim_start().len();
     let details = diagnostic.terminal_diagnostic_details();
     // The span is relative to the prepared text; it is only the caller's text when
     // normalization changed nothing.
     let position = details
         .span
-        .filter(|span| input.faithful() && span.start <= trimmed.len())
+        .filter(|span| faithful && span.start <= trimmed.len())
         .and_then(|span| position(source, prefix + span.start));
     let (line, column) = match position {
         Some((line, column)) => (Some(line), Some(column)),
@@ -98,6 +133,24 @@ pub fn diagnose_with_control(source: &str, control: &OperationControl) -> Option
         line,
         column,
     })
+}
+
+/// Returns the diagnostic already captured by a failed render, or runs at most one controlled
+/// fallback parse when an engine failure did not carry one.
+///
+/// Non-engine errors (empty input, oversized source/output, edge/node/canvas limits, timeouts,
+/// cancellations, queue rejections) never trigger a fallback parse.
+#[doc(hidden)]
+pub fn resolve_failure_diagnostic(
+    source: &str,
+    error: &crate::error::RenderError,
+    diagnostic: Option<Diagnostic>,
+    control: &OperationControl,
+) -> Option<Diagnostic> {
+    if !matches!(error, crate::error::RenderError::Engine(_)) {
+        return None;
+    }
+    diagnostic.or_else(|| diagnose_with_control(source, control))
 }
 
 /// The engine's own parse error for `text`, if it has one.

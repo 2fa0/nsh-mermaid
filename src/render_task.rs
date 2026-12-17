@@ -636,16 +636,25 @@ impl RenderScheduler {
                     Some(timeout) => job.control.clone().with_deadline(timeout),
                     None => job.control.clone(),
                 };
-                let result = engine::render_mermaid_shared_controlled(
+                let (result, diagnostic) = match engine::render_mermaid_shared_controlled_diagnosed(
                     &job.source,
                     &job.options,
                     &run_control,
-                );
-                let diagnostic = match &result {
-                    Err(RenderError::Engine(_)) if !job.streaming => {
-                        crate::diagnostic::diagnose_with_control(&job.source, &run_control)
+                ) {
+                    Ok(diagram) => (Ok(diagram), None),
+                    Err(failure) => {
+                        let diagnostic = if job.streaming {
+                            None
+                        } else {
+                            crate::diagnostic::resolve_failure_diagnostic(
+                                &job.source,
+                                &failure.error,
+                                failure.diagnostic,
+                                &run_control,
+                            )
+                        };
+                        (Err(failure.error), diagnostic)
                     }
-                    _ => None,
                 };
 
                 ScheduledOutcome { result, diagnostic }
@@ -1142,5 +1151,45 @@ mod tests {
         assert!(matches!(wait(submit()), Err(RenderError::Engine(_))));
         assert_eq!(sched.active_len(), 0);
         assert!(matches!(wait(submit()), Err(RenderError::EmptySource)));
+    }
+
+    #[test]
+    fn scheduler_reuses_first_failure_diagnostic_and_skips_streaming_diagnostic() {
+        let _diag_guard = crate::diagnostic::lock_diagnose_counter();
+        let sched = scheduler();
+        let broken = "\nflowchart LR\n  A[unclosed";
+        let before = crate::diagnostic::diagnose_parse_count();
+
+        let non_streaming =
+            block_on(sched.schedule(broken.to_string(), RenderOptions::default(), false));
+        assert!(matches!(non_streaming.result, Err(RenderError::Engine(_))));
+        let diag = non_streaming
+            .diagnostic
+            .expect("non-streaming parse error carries diagnostic");
+        assert_eq!(diag.line, Some(3));
+        assert_eq!(diag.column, Some(4));
+
+        let streaming =
+            block_on(sched.schedule(broken.to_string(), RenderOptions::default(), true));
+        assert!(matches!(streaming.result, Err(RenderError::Engine(_))));
+        assert!(
+            streaming.diagnostic.is_none(),
+            "streaming failure must not attach a diagnostic"
+        );
+
+        let ok = block_on(sched.schedule(
+            "flowchart LR\n  A --> B".to_string(),
+            RenderOptions::default(),
+            false,
+        ));
+        assert!(ok.result.is_ok());
+        assert!(ok.diagnostic.is_none());
+
+        let after = crate::diagnostic::diagnose_parse_count();
+        assert_eq!(
+            after - before,
+            0,
+            "scheduler must reuse first-failure diagnostic without running fallback diagnose_with_control"
+        );
     }
 }

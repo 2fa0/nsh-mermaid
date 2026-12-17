@@ -710,11 +710,26 @@ fn start_render(job: RenderJob) -> Spawned<()> {
         ..
     } = job;
     let control = engine::control(&options);
-    let result = engine::render_mermaid_shared_controlled(&commit.code, &options, &control);
-    let diagnostic = result
-        .as_ref()
-        .err()
-        .and_then(|err| diagnose_for_error(&commit.code, err, commit.streaming, &control));
+    let (result, diagnostic) = match engine::render_mermaid_shared_controlled_diagnosed(
+        &commit.code,
+        &options,
+        &control,
+    ) {
+        Ok(diagram) => (Ok(diagram), None),
+        Err(failure) => {
+            let diagnostic = if commit.streaming {
+                None
+            } else {
+                crate::diagnostic::resolve_failure_diagnostic(
+                    &commit.code,
+                    &failure.error,
+                    failure.diagnostic,
+                    &control,
+                )
+            };
+            (Err(failure.error), diagnostic)
+        }
+    };
     deliver(seq, &commit, result, diagnostic, target);
     spawn(async {})
 }
