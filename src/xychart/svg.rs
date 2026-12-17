@@ -183,7 +183,7 @@ pub fn render(chart: &PositionedXYChart, options: &SvgChartOptions<'_>) -> Strin
     let tip = TipMetrics::new(typography.tip_size);
     let mut parts: Vec<String> = Vec::new();
 
-    parts.push(open_tag(chart, options));
+    parts.push(open_tag(chart, options, &paints));
     parts.push(style_block(options));
 
     let plot = chart.plot_area;
@@ -332,7 +332,7 @@ pub fn render(chart: &PositionedXYChart, options: &SvgChartOptions<'_>) -> Strin
     parts.join("\n")
 }
 
-fn open_tag(chart: &PositionedXYChart, options: &SvgChartOptions<'_>) -> String {
+fn open_tag(chart: &PositionedXYChart, options: &SvgChartOptions<'_>, paints: &Paints) -> String {
     let mut tag = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {} {}\" width=\"{}\" height=\"{}\" data-xychart-colors=\"{}\"",
         round_coord(chart.width),
@@ -361,7 +361,7 @@ fn open_tag(chart: &PositionedXYChart, options: &SvgChartOptions<'_>) -> String 
                 }
             }
         }
-        let paints = Paints::new(options, chart);
+
         for index in 0..=chart.max_color_index() {
             let value = if index == 0 {
                 format!("var(--accent, {ACCENT_FALLBACK})")

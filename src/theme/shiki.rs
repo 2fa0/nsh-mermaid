@@ -106,8 +106,7 @@ impl ShikiTheme {
     /// Foreground of the first rule matching `scope`.
     ///
     /// An exact scope wins (a rule for `keyword` beats one for `keyword.control`); without an
-    /// exact match the first rule whose scope is a dotted parent of `target` is used, which is
-    /// how real VS Code themes annotate most of their rules.
+    /// exact match the first colored rule matching a dotted parent or child is used.
     pub fn token_color(&self, target: &str) -> Option<String> {
         // A rule without a foreground only sets a font style (`fontStyle: italic`). Taking it as
         // the answer left the accent unset even though a later rule supplies a usable color.
