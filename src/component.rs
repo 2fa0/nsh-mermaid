@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nsh_core::element::{Arg, JsHost, JsIn, JsKind, JsOwned, JsValue, PropError, TsTypes};
+use nsh_core::element::{
+    Arg, ImageSrc, JsHost, JsIn, JsKind, JsOwned, JsValue, PropError, SharedString, TsTypes,
+};
 use nsh_core::prelude::*;
 use nsh_core::{JsonValue, element::Callback};
 
@@ -304,11 +306,180 @@ fn error_event(source: &str, error: &RenderError) -> JsonValue {
     error_event_with_diagnostic(error, diagnostic.as_ref())
 }
 
+fn same_svg(current: &Arc<String>, diagram: &RenderedDiagram) -> bool {
+    Arc::ptr_eq(current, &diagram.svg_shared()) || current.as_str() == diagram.svg()
+}
+
+/// Coarse display slot rendered by [`MermaidView`].
+///
+/// Keeping this separate from the image source and display bounds means switching between two
+/// diagrams or changing size/fit/label never remounts the `<Image>` node.
+#[derive(Clone, PartialEq)]
+enum DisplaySlot {
+    Diagram,
+    Placeholder,
+    Error(RenderError),
+}
+
+#[cfg(test)]
+mod test_counters {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static URI_ENCODES: AtomicUsize = AtomicUsize::new(0);
+    static SRC_SUBMISSIONS: AtomicUsize = AtomicUsize::new(0);
+    static IMAGE_CREATES: AtomicUsize = AtomicUsize::new(0);
+
+    pub(super) fn record_encode() {
+        URI_ENCODES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn record_src_submit() {
+        SRC_SUBMISSIONS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn record_image_create() {
+        IMAGE_CREATES.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(super) fn snapshot() -> (usize, usize, usize) {
+        (
+            URI_ENCODES.load(Ordering::SeqCst),
+            SRC_SUBMISSIONS.load(Ordering::SeqCst),
+            IMAGE_CREATES.load(Ordering::SeqCst),
+        )
+    }
+}
+
+fn encode_image_src(diagram: &RenderedDiagram) -> ImageSrc {
+    #[cfg(test)]
+    test_counters::record_encode();
+    ImageSrc::from(diagram.to_data_uri())
+}
+
+/// Display-side reactive state separated from render scheduling.
+///
+/// Only actual SVG changes encode a new `ImageSrc` and update `image_src`; size, fit, and label
+/// updates read `natural_size` and props directly without touching `slot` or `image_src`.
+#[derive(Clone, Copy)]
+struct DisplayState {
+    slot: Signal<DisplaySlot>,
+    last_slot: Stored<DisplaySlot>,
+    active_svg: Stored<Option<Arc<String>>>,
+    image_src: Signal<ImageSrc>,
+    natural_size: Signal<(f32, f32)>,
+    last_natural_size: Stored<(f32, f32)>,
+}
+
+impl DisplayState {
+    fn new(initial: &ViewContent) -> Self {
+        let (slot_val, active_svg, src, size) = match initial {
+            ViewContent::Diagram(diagram) => {
+                let src = encode_image_src(diagram);
+                (
+                    DisplaySlot::Diagram,
+                    Some(diagram.svg_shared()),
+                    src,
+                    (diagram.width(), diagram.height()),
+                )
+            }
+            ViewContent::Placeholder => (
+                DisplaySlot::Placeholder,
+                None,
+                ImageSrc::from(""),
+                (0.0, 0.0),
+            ),
+            ViewContent::Error(err) => (
+                DisplaySlot::Error(err.clone()),
+                None,
+                ImageSrc::from(""),
+                (0.0, 0.0),
+            ),
+        };
+        Self {
+            slot: signal(slot_val.clone()),
+            last_slot: stored(slot_val),
+            active_svg: stored(active_svg),
+            image_src: signal(src),
+            natural_size: signal(size),
+            last_natural_size: stored(size),
+        }
+    }
+
+    fn apply(&self, content: &ViewContent) {
+        match content {
+            ViewContent::Diagram(diagram) => {
+                let changed_src = self.active_svg.with(|held| match held {
+                    Some(current) if same_svg(current, diagram) => None,
+                    _ => {
+                        let src = encode_image_src(diagram);
+                        *held = Some(diagram.svg_shared());
+                        Some(src)
+                    }
+                });
+                if let Some(src) = changed_src {
+                    self.image_src.set(src);
+                }
+                let size = (diagram.width(), diagram.height());
+                if self.last_natural_size.with(|prev| {
+                    if *prev != size {
+                        *prev = size;
+                        true
+                    } else {
+                        false
+                    }
+                }) {
+                    self.natural_size.set(size);
+                }
+                self.set_slot(DisplaySlot::Diagram);
+            }
+            ViewContent::Placeholder => {
+                self.release_image();
+                self.set_slot(DisplaySlot::Placeholder);
+            }
+            ViewContent::Error(err) => {
+                self.release_image();
+                self.set_slot(DisplaySlot::Error(err.clone()));
+            }
+        }
+    }
+
+    fn release_image(&self) {
+        let had_image = self.active_svg.with(|held| held.take().is_some());
+        if had_image {
+            self.image_src.set(ImageSrc::from(""));
+        }
+    }
+
+    fn set_slot(&self, next: DisplaySlot) {
+        let changed = self.last_slot.with(|prev| {
+            if *prev != next {
+                *prev = next.clone();
+                true
+            } else {
+                false
+            }
+        });
+        if changed {
+            self.slot.set(next);
+        }
+    }
+}
+
+fn display_bounds(props: &MermaidViewProps) -> DisplayBounds {
+    DisplayBounds {
+        fit_contain: props.fit.get().as_deref() == Some("contain"),
+        width: props.width.get(),
+        height: props.height.get(),
+        max_width: props.max_width.get(),
+        max_height: props.max_height.get(),
+    }
+}
+
 /// Reactive handles a background render writes back into on the engine thread.
 #[derive(Clone, Copy)]
 struct RenderTarget {
     state: Stored<ViewState>,
-    rendered: Signal<ViewContent>,
+    display: DisplayState,
     last_diagnostic: Stored<Option<Diagnostic>>,
     request: Stored<Seq>,
     reporter: Stored<Reporter>,
@@ -417,7 +588,7 @@ fn deliver(
         &content,
         shown_diagnostic.as_ref(),
     );
-    target.rendered.set(content);
+    target.display.apply(&content);
 }
 
 /// Tells the host what the view now shows: a diagram it just rendered, or an error it is
@@ -713,12 +884,14 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
     // scrolling back through a transcript never flashes an empty box for a diagram that is
     // one lookup away.
     let initial_commit = committed.get();
-    let rendered = signal(state.with(|state| {
-        match cached_mermaid(&initial_commit.code, &view_options(&props)) {
-            Ok(Some(diagram)) => state.content(&initial_commit, Ok(diagram)),
-            _ => state.begin(&initial_commit),
-        }
-    }));
+    let initial_content =
+        state.with(
+            |state| match cached_mermaid(&initial_commit.code, &view_options(&props)) {
+                Ok(Some(diagram)) => state.content(&initial_commit, Ok(diagram)),
+                _ => state.begin(&initial_commit),
+            },
+        );
+    let display = DisplayState::new(&initial_content);
 
     // The request the view is on, so a render that finishes late cannot overwrite a newer
     // one; the render in flight, so a newer request (or an unmount) can stop it; and the
@@ -738,7 +911,7 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
 
     let target = RenderTarget {
         state,
-        rendered,
+        display,
         last_diagnostic,
         request,
         reporter,
@@ -769,13 +942,13 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         let gap = state.with(|state| state.begin(&commit));
         if state.with(|state| state.is_awaiting_text()) {
             last_diagnostic.with(|slot| *slot = None);
-            rendered.set(gap);
+            display.apply(&gap);
             return;
         }
 
         match cached_mermaid(&commit.code, &options) {
             Ok(None) => {
-                rendered.set(gap);
+                display.apply(&gap);
                 let priority = render_priority(&commit, &options);
                 let job = RenderJob {
                     seq,
@@ -859,32 +1032,54 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         }
     });
 
+    let view_props = props.clone();
     view()
-        .child(dynamic(move || match rendered.get() {
-            ViewContent::Diagram(diagram) => {
-                let bounds = DisplayBounds {
-                    fit_contain: props.fit.get().as_deref() == Some("contain"),
-                    width: props.width.get(),
-                    height: props.height.get(),
-                    max_width: props.max_width.get(),
-                    max_height: props.max_height.get(),
-                };
-                // Sizing never invalidates a diagram that rendered: fall back to its own size.
-                let (w, h) = display_size(diagram.width(), diagram.height(), &bounds)
-                    .unwrap_or((diagram.width(), diagram.height()));
-                let label = props
-                    .label
-                    .get()
-                    .unwrap_or_else(|| "Mermaid diagram".to_string());
+        .child(dynamic(move || match display.slot.get() {
+            DisplaySlot::Diagram => {
+                #[cfg(test)]
+                test_counters::record_image_create();
+                let width_props = view_props.clone();
+                let height_props = view_props.clone();
+                let label_props = view_props.clone();
 
-                image(diagram.to_data_uri())
-                    .w(px(w))
-                    .h(px(h))
-                    .label(label)
+                // Isolate the `<Image>` node's `bound_attrs` from size and label updates:
+                // `nsh-core` evaluates all bound attributes on an element together, so placing
+                // bounds and accessibility label on the wrapper guarantees resizing or relabeling
+                // never even re-reads `image_src`.
+                view()
+                    .w(move || {
+                        let (nw, nh) = display.natural_size.get();
+                        let bounds = display_bounds(&width_props);
+                        let (w, _) = display_size(nw, nh, &bounds).unwrap_or((nw, nh));
+                        px(w)
+                    })
+                    .h(move || {
+                        let (nw, nh) = display.natural_size.get();
+                        let bounds = display_bounds(&height_props);
+                        let (_, h) = display_size(nw, nh, &bounds).unwrap_or((nw, nh));
+                        px(h)
+                    })
+                    .label(move || {
+                        SharedString::from(
+                            label_props
+                                .label
+                                .get()
+                                .unwrap_or_else(|| "Mermaid diagram".to_string()),
+                        )
+                    })
+                    .child(
+                        image(move || {
+                            #[cfg(test)]
+                            test_counters::record_src_submit();
+                            display.image_src.get()
+                        })
+                        .w_full()
+                        .h_full(),
+                    )
                     .into_element()
             }
-            ViewContent::Placeholder => view().p_3().into_element(),
-            ViewContent::Error(err) => {
+            DisplaySlot::Placeholder => view().p_3().into_element(),
+            DisplaySlot::Error(err) => {
                 // Use the diagnostic computed off the UI thread when the render failed, so the
                 // reactive thread never re-parses large or timed-out inputs.
                 let diagnostic = last_diagnostic.with(|d| d.clone());
@@ -912,10 +1107,10 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
             let (commits, elapsed_ms) = stats_text.get();
             // What the view is showing right now, so a headless check can tell a diagram from
             // a placeholder without reading pixels.
-            let state = match rendered.get() {
-                ViewContent::Diagram(_) => "diagram",
-                ViewContent::Placeholder => "placeholder",
-                ViewContent::Error(_) => "error",
+            let state = match display.slot.get() {
+                DisplaySlot::Diagram => "diagram",
+                DisplaySlot::Placeholder => "placeholder",
+                DisplaySlot::Error(_) => "error",
             };
             view()
                 .p_1()
@@ -1449,11 +1644,11 @@ mod tests {
         #[component]
         fn OutOfOrder() -> impl IntoElement {
             let state = stored(ViewState::default());
-            let shown = signal(ViewContent::Placeholder);
+            let display = DisplayState::new(&ViewContent::Placeholder);
             let request = stored(Seq::default());
             let target = RenderTarget {
                 state,
-                rendered: shown,
+                display,
                 last_diagnostic: stored(None::<Diagnostic>),
                 request,
                 reporter: stored(Reporter::default()),
@@ -1474,21 +1669,168 @@ mod tests {
             });
 
             view().child(dynamic(move || {
-                let width = match shown.get() {
-                    ViewContent::Diagram(diagram) => diagram.width(),
+                let width = match display.slot.get() {
+                    DisplaySlot::Diagram => display.natural_size.get().0,
                     _ => 0.0,
                 };
                 text(format!("width:{width}")).into_element()
             }))
         }
 
+        static COUNTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
         #[test]
         fn a_late_result_never_replaces_the_newest_diagram() {
+            let _guard = COUNTER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
             let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<OutOfOrder>());
             let mut app = nsh_testing::Headless::start(config).expect("the app starts");
             app.first_render().expect("the first frame mounts");
             app.wait_for_within("text:width:2", std::time::Duration::from_secs(20))
                 .expect("the newest diagram stays on screen");
+        }
+
+        const SAMPLE_A: &str = "flowchart LR\n  A[Start] --> B[End]";
+        const SAMPLE_B: &str = "flowchart TD\n  X[One] --> Y[Two] --> Z[Three]";
+
+        #[component]
+        fn ReuseHarness() -> impl IntoElement {
+            let code = signal(SAMPLE_A.to_string());
+            let max_width = signal(Some(240.0f32));
+            let label = signal(Some("lbl-0".to_string()));
+            let step = signal("init".to_string());
+
+            view()
+                .child(MermaidView::element(MermaidViewProps {
+                    code: code.into(),
+                    theme: MermaidTheme::TokyoNightLight.as_str().to_string().into(),
+                    fit: Some("contain".to_string()).into(),
+                    max_width: max_width.into(),
+                    label: label.into(),
+                    show_stream_stats: true.into(),
+                    ..Default::default()
+                }))
+                .child(view().child(text("Resize100")).on_press(move || {
+                    for i in 1..=100u32 {
+                        max_width.set(Some(100.0 + i as f32));
+                        label.set(Some(format!("lbl-{i}")));
+                    }
+                    step.set("resized".to_string());
+                }))
+                .child(view().child(text("SwapB")).on_press(move || {
+                    code.set(SAMPLE_B.to_string());
+                    step.set("swapped".to_string());
+                }))
+                .child(view().child(text("ToError")).on_press(move || {
+                    code.set("flowchart LR\n  A[unclosed".to_string());
+                    step.set("errored".to_string());
+                }))
+                .child(view().child(text("ToEmpty")).on_press(move || {
+                    code.set(String::new());
+                    step.set("empty".to_string());
+                }))
+                .child(dynamic(move || {
+                    text(format!("step:{}", step.get())).into_element()
+                }))
+        }
+
+        #[test]
+        fn layout_and_label_updates_reuse_image_src_and_node_across_100_resizes() {
+            let _guard = COUNTER_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+            crate::clear_render_cache();
+            let config =
+                nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ReuseHarness>());
+            let mut app = nsh_testing::Headless::start(config).expect("the app starts");
+            app.first_render().expect("the first frame mounts");
+            app.wait_for_within(
+                "text:/stream: 1 commits · diagram/",
+                Duration::from_secs(20),
+            )
+            .expect("initial diagram renders");
+
+            let before_resize = test_counters::snapshot();
+            app.press("Resize100").expect("resize press lands");
+            app.wait_for_within("text:step:resized", Duration::from_secs(20))
+                .expect("100 resize updates complete");
+            app.wait_until("final label applied", Duration::from_secs(20), |screen| {
+                screen.layout("label:lbl-100").ok().flatten().is_some()
+            })
+            .expect("label updated to lbl-100");
+            let after_resize = test_counters::snapshot();
+
+            assert_eq!(
+                after_resize.0 - before_resize.0,
+                0,
+                "100 size/label updates must not re-encode SVG data URI"
+            );
+            assert_eq!(
+                after_resize.1 - before_resize.1,
+                0,
+                "100 size/label updates must not re-submit image src"
+            );
+            assert_eq!(
+                after_resize.2 - before_resize.2,
+                0,
+                "100 size/label updates must not recreate the <Image> node"
+            );
+
+            // Switching to a different diagram encodes once, submits once, and reuses the <Image> node.
+            let initial_height = app
+                .screen()
+                .layout("label:lbl-100")
+                .ok()
+                .flatten()
+                .expect("diagram layout exists")
+                .bounds
+                .size
+                .height
+                .0;
+            app.press("SwapB").expect("swap press lands");
+            app.wait_until("second diagram lands", Duration::from_secs(20), |screen| {
+                screen
+                    .layout("label:lbl-100")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|l| (l.bounds.size.height.0 - initial_height).abs() > 1.0)
+            })
+            .expect("second diagram replaces the first");
+            let after_swap = test_counters::snapshot();
+            assert_eq!(
+                after_swap.0 - after_resize.0,
+                1,
+                "switching diagram must encode the new SVG exactly once"
+            );
+            assert_eq!(
+                after_swap.1 - after_resize.1,
+                1,
+                "switching diagram must submit the new image src once"
+            );
+            assert_eq!(
+                after_swap.2 - after_resize.2,
+                0,
+                "switching between two diagrams must reuse the existing <Image> node"
+            );
+
+            // Transitioning to error and then empty releases the image cleanly without extra encodes.
+            app.press("ToError").expect("error press lands");
+            app.wait_for_within("text:/stream: 3 commits · error/", Duration::from_secs(20))
+                .expect("error state shown");
+            let after_error = test_counters::snapshot();
+            assert_eq!(
+                after_error.0 - after_swap.0,
+                0,
+                "transitioning to error must not encode a data URI"
+            );
+
+            app.press("ToEmpty").expect("empty press lands");
+            app.wait_for_within("text:/stream: 4 commits · error/", Duration::from_secs(20))
+                .expect("empty error state shown");
+            let after_empty = test_counters::snapshot();
+            assert_eq!(
+                after_empty.0 - after_error.0,
+                0,
+                "clearing to empty must not encode a data URI"
+            );
+            crate::clear_render_cache();
         }
     }
 }

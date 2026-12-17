@@ -225,3 +225,74 @@ fn switching_blocks_discards_pending_text_and_finishing_flushes_the_new_block() 
         .unwrap();
     assert_size(diagram_size(app.screen()).unwrap(), natural_size(FIRST));
 }
+
+#[component]
+fn ResizeRoot() -> impl IntoElement {
+    let max_width = signal(Some(240.0f32));
+    let label = signal(Some("diagram-0".to_string()));
+    let step = signal(0u32);
+    view()
+        .child(MermaidView::element(MermaidViewProps {
+            code: FIRST.to_string().into(),
+            theme: MermaidTheme::TokyoNightLight.as_str().to_string().into(),
+            fit: Some("contain".to_string()).into(),
+            max_width: max_width.into(),
+            label: label.into(),
+            show_stream_stats: true.into(),
+            ..Default::default()
+        }))
+        .child(view().child(text("Resize100")).on_press(move || {
+            for i in 1..=100u32 {
+                max_width.set(Some(100.0 + i as f32));
+                label.set(Some(format!("diagram-{i}")));
+            }
+            step.set(100);
+        }))
+        .child(dynamic(move || {
+            text(format!("step:{}", step.get())).into_element()
+        }))
+}
+
+#[test]
+fn repeated_size_and_label_updates_keep_single_commit_and_update_layout() {
+    let _guard = CACHE_LOCK.lock().unwrap_or_else(|err| err.into_inner());
+    clear_render_cache();
+    let config = nsh_engine::EngineConfig::new(nsh_testing::windowed_root::<ResizeRoot>());
+    let mut app = Headless::start(config).expect("the app starts");
+    app.first_render().expect("the first frame mounts");
+    app.wait_for_within("text:/stream: 1 commits · diagram/", WAIT)
+        .expect("initial diagram renders");
+
+    let (nat_w, nat_h) = natural_size(FIRST);
+    let expected_initial_w = nat_w.min(240.0);
+    app.wait_until("initial contain layout", WAIT, |screen| {
+        screen
+            .layout("label:diagram-0")
+            .ok()
+            .flatten()
+            .is_some_and(|l| (l.bounds.size.width.0 - expected_initial_w).abs() < 0.5)
+    })
+    .expect("initial contain width is applied");
+
+    app.press("Resize100").expect("resize trigger lands");
+    app.wait_for_within("text:step:100", WAIT)
+        .expect("100 updates settle");
+
+    let expected_final_w = nat_w.min(200.0);
+    let expected_final_h = nat_h * (expected_final_w / nat_w);
+    app.wait_until("final contain layout and label", WAIT, |screen| {
+        screen
+            .layout("label:diagram-100")
+            .ok()
+            .flatten()
+            .is_some_and(|l| {
+                (l.bounds.size.width.0 - expected_final_w).abs() < 0.5
+                    && (l.bounds.size.height.0 - expected_final_h).abs() < 0.5
+            })
+    })
+    .expect("final layout and accessible label reflect the 100th update");
+
+    app.wait_for_within("text:/stream: 1 commits · diagram/", WAIT)
+        .expect("layout and label updates never trigger extra render commits");
+    clear_render_cache();
+}
