@@ -1,10 +1,11 @@
 //! Custom SVG style overrides (`custom_css`, `stroke_width`, `border_radius`, `font_size`,
 //! `font_weight`, `opacity`) applied cleanly after Merman SVG generation with `resvg` compatibility.
 
-use std::borrow::Cow;
 use std::fmt::Write as _;
 
-use super::{expand_self_closing_root, extract_attr, find_svg_open_tag, format_num, upsert_attr};
+use super::{
+    expand_self_closing_root, extract_attr, find_attr_value_span, find_svg_open_tag, format_num,
+};
 
 const RECT_STROKE_ATTR: &str = "data-nsh-stroke";
 
@@ -58,17 +59,23 @@ impl SvgStyleOptions {
     }
 
     pub fn stroke_width(mut self, width: f32) -> Self {
-        self.stroke_width = Some(width.max(0.0));
+        if width.is_finite() {
+            self.stroke_width = Some(width.max(0.0));
+        }
         self
     }
 
     pub fn border_radius(mut self, radius: f32) -> Self {
-        self.border_radius = Some(radius.max(0.0));
+        if radius.is_finite() {
+            self.border_radius = Some(radius.max(0.0));
+        }
         self
     }
 
     pub fn font_size(mut self, size: f32) -> Self {
-        self.font_size = Some(size.max(1.0));
+        if size.is_finite() {
+            self.font_size = Some(size.max(1.0));
+        }
         self
     }
 
@@ -96,36 +103,70 @@ pub fn apply_svg_styles(svg: &str, style: &SvgStyleOptions) -> String {
     let svg = expanded.as_ref();
     let radius = style.border_radius.filter(|r| r.is_finite() && *r >= 0.0);
     let stroke_width = style.stroke_width.filter(|w| w.is_finite() && *w >= 0.0);
-    let working = if radius.is_some() || stroke_width.is_some() {
-        Cow::Owned(apply_rect_styles(svg, radius, stroke_width.is_some()))
+    let css = build_override_css(style, stroke_width);
+    let insert_pos = if !css.is_empty() {
+        find_svg_open_tag(svg).map(|(_, tag_end)| tag_end + 1)
     } else {
-        Cow::Borrowed(svg)
+        None
     };
 
-    let css = build_override_css(style, stroke_width);
-    if !css.is_empty()
-        && let Some((_, tag_end)) = find_svg_open_tag(&working)
-    {
-        let insert_pos = tag_end + 1;
-        let mut out = String::with_capacity(working.len() + css.len() + 31);
-        out.push_str(&working[..insert_pos]);
-        out.push_str("<style type=\"text/css\">");
-        for ch in css.chars() {
-            match ch {
-                '&' => out.push_str("&amp;"),
-                '<' => out.push_str("&lt;"),
-                '>' => out.push_str("&gt;"),
-                ch if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') => {}
-                '\u{fffe}' | '\u{ffff}' => {}
-                ch => out.push(ch),
-            }
-        }
-        out.push_str("</style>");
-        out.push_str(&working[insert_pos..]);
+    let need_rect_pass = radius.is_some() || stroke_width.is_some();
+    if insert_pos.is_none() && !need_rect_pass {
+        return expanded.into_owned();
+    }
+
+    let radius_str = radius.map(format_num);
+    let extra_capacity = if insert_pos.is_some() {
+        css.len() + 31
+    } else {
+        0
+    } + if need_rect_pass {
+        (svg.len() / 32).max(64)
+    } else {
+        0
+    };
+
+    if !need_rect_pass {
+        let insert_pos = insert_pos.unwrap();
+        let mut out = String::with_capacity(svg.len() + extra_capacity);
+        out.push_str(&svg[..insert_pos]);
+        push_escaped_style_block(&mut out, &css);
+        out.push_str(&svg[insert_pos..]);
         return out;
     }
 
-    working.into_owned()
+    let mut out = String::with_capacity(svg.len() + extra_capacity);
+    let scan_start = match insert_pos {
+        Some(pos) => {
+            out.push_str(&svg[..pos]);
+            push_escaped_style_block(&mut out, &css);
+            pos
+        }
+        None => 0,
+    };
+
+    write_rect_styles_into(
+        &mut out,
+        &svg[scan_start..],
+        radius_str.as_deref(),
+        stroke_width.is_some(),
+    );
+    out
+}
+
+fn push_escaped_style_block(out: &mut String, css: &str) {
+    out.push_str("<style type=\"text/css\">");
+    for ch in css.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            ch if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') => {}
+            '\u{fffe}' | '\u{ffff}' => {}
+            ch => out.push(ch),
+        }
+    }
+    out.push_str("</style>");
 }
 
 fn build_override_css(style: &SvgStyleOptions, stroke_width: Option<f32>) -> String {
@@ -163,9 +204,9 @@ fn build_override_css(style: &SvgStyleOptions, stroke_width: Option<f32>) -> Str
     rules.trim().to_owned()
 }
 
-fn apply_rect_styles(svg: &str, radius: Option<f32>, mark_stroke: bool) -> String {
-    let radius = radius.map(format_num);
-    let mut out = String::with_capacity(svg.len() + 64);
+/// Scans `svg` once for `<rect ...>` tags and writes node rectangles with updated `rx`, `ry`, and
+/// `data-nsh-stroke` attributes directly into `out` without per-tag temporary allocations.
+fn write_rect_styles_into(out: &mut String, svg: &str, radius: Option<&str>, mark_stroke: bool) {
     let mut cursor = 0;
 
     while let Some(rel) = svg[cursor..].find("<rect") {
@@ -185,22 +226,77 @@ fn apply_rect_styles(svg: &str, radius: Option<f32>, mark_stroke: bool) -> Strin
         let tag = &svg[start..end];
 
         out.push_str(&svg[cursor..start]);
-        let mut updated = Cow::Borrowed(tag);
         if is_node_rect(tag) && extract_attr(tag, "data-nsh-backdrop").is_none() {
-            if let Some(radius) = radius.as_deref() {
-                let rounded = upsert_attr(&updated, "rx", radius);
-                updated = Cow::Owned(upsert_attr(&rounded, "ry", radius));
-            }
-            if mark_stroke {
-                updated = Cow::Owned(upsert_attr(&updated, RECT_STROKE_ATTR, "true"));
-            }
+            write_rect_with_attrs(out, tag, radius, mark_stroke);
+        } else {
+            out.push_str(tag);
         }
-        out.push_str(&updated);
         cursor = end;
     }
 
     out.push_str(&svg[cursor..]);
-    out
+}
+
+/// Writes `tag` directly into `out`, replacing any existing `rx` / `ry` / `data-nsh-stroke`
+/// values in place and appending missing ones once before `>` / `/>`.
+fn write_rect_with_attrs<'a>(
+    out: &mut String,
+    tag: &str,
+    radius: Option<&'a str>,
+    mark_stroke: bool,
+) {
+    let close_pos = if tag.ends_with("/>") {
+        tag.len() - 2
+    } else if tag.ends_with('>') {
+        tag.len() - 1
+    } else {
+        out.push_str(tag);
+        return;
+    };
+
+    // At most 3 attributes to upsert: rx, ry, data-nsh-stroke.
+    let mut replacements: [(usize, usize, &str); 3] = [(0, 0, ""); 3];
+    let mut rep_len = 0usize;
+    let mut missing: [(&str, &str); 3] = [("", ""); 3];
+    let mut missing_len = 0usize;
+
+    let mut queue = |name: &'static str, value: &'a str| {
+        if let Some((s, e)) = find_attr_value_span(tag, name) {
+            replacements[rep_len] = (s, e, value);
+            rep_len += 1;
+        } else {
+            missing[missing_len] = (name, value);
+            missing_len += 1;
+        }
+    };
+
+    if let Some(r) = radius {
+        queue("rx", r);
+        queue("ry", r);
+    }
+    if mark_stroke {
+        queue(RECT_STROKE_ATTR, "true");
+    }
+
+    let reps = &mut replacements[..rep_len];
+    reps.sort_unstable_by_key(|&(start, _, _)| start);
+
+    let mut pos = 0usize;
+    for &(start, end, value) in reps.iter() {
+        out.push_str(&tag[pos..start]);
+        out.push_str(value);
+        pos = end;
+    }
+    out.push_str(&tag[pos..close_pos]);
+
+    for &(name, value) in &missing[..missing_len] {
+        out.push(' ');
+        out.push_str(name);
+        out.push_str("=\"");
+        out.push_str(value);
+        out.push('"');
+    }
+    out.push_str(&tag[close_pos..]);
 }
 
 #[cfg(test)]
@@ -311,5 +407,35 @@ mod tests {
         assert!(css.contains("opacity: 1;"));
         assert_eq!(css.matches("</style>").count(), 1);
         assert!(css.contains("&lt;/style&gt;"));
+    }
+
+    #[test]
+    fn handles_single_quotes_entities_reordered_existing_attrs_and_malformed_rect() {
+        let svg = concat!(
+            r#"<svg viewBox='0 0 100 100'>"#,
+            r#"<rect class='node' ry='1' data-label="A &amp; B" rx='2'></rect>"#,
+            r#"<rect class="cluster" data-nsh-stroke="false" x="5"/>"#,
+            r#"<rect class="node" x="unclosed"#,
+        );
+        let out = apply_svg_styles(
+            svg,
+            &SvgStyleOptions::default()
+                .border_radius(6.0)
+                .stroke_width(2.5),
+        );
+        assert!(
+            out.contains(
+                r#"<rect class='node' ry='6' data-label="A &amp; B" rx='6' data-nsh-stroke="true"></rect>"#
+            ),
+            "single quotes, entities, and reversed rx/ry order preserved: {out}"
+        );
+        assert!(
+            out.contains(r#"<rect class="cluster" data-nsh-stroke="true" x="5" rx="6" ry="6"/>"#),
+            "existing data-nsh-stroke replaced in place and missing rx/ry appended once: {out}"
+        );
+        assert!(
+            out.ends_with(r#"<rect class="node" x="unclosed"#),
+            "unclosed malformed rect is copied verbatim without panicking: {out}"
+        );
     }
 }
