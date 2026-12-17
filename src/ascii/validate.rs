@@ -76,8 +76,8 @@ fn display_cells(line: &str) -> Vec<(usize, char)> {
 
 /// The character drawn at `column`, if any.
 fn glyph_at(row: &[(usize, char)], column: usize) -> Option<char> {
-    row.iter()
-        .find(|(col, _)| *col == column)
+    row.get(row.partition_point(|(col, _)| *col < column))
+        .filter(|(col, _)| *col == column)
         .map(|(_, ch)| *ch)
 }
 

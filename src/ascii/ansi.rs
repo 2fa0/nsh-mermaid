@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::io::IsTerminal;
 
-use crate::theme::color::{mix_hex, normalize_hex, parse_hex_rgb};
+use crate::theme::color::{mix_hex, parse_hex_rgb};
 use crate::theme::{DiagramColors, mix};
 
 const ESC: &str = "\x1b[";
@@ -178,8 +178,9 @@ fn rgb_to_256(r: u8, g: u8, b: u8) -> u8 {
     16 + 36 * to_idx(r) + 6 * to_idx(g) + to_idx(b)
 }
 
-fn write_ansi_prefix(out: &mut String, hex: &str, mode: ColorMode) {
-    let (r, g, b) = parse_hex_rgb(hex).unwrap_or((255, 255, 255));
+pub(crate) type Rgb = (u8, u8, u8);
+
+fn write_ansi_prefix(out: &mut String, (r, g, b): Rgb, mode: ColorMode) {
     match mode {
         ColorMode::TrueColor => {
             let _ = write!(out, "{ESC}38;2;{r};{g};{b}m");
@@ -234,37 +235,39 @@ pub fn colorize_line(
 /// Pre-normalized role colors so multi-line canvas rendering does not re-parse and re-allocate
 /// the same theme hex strings on every run.
 pub(crate) struct NormalizedThemeColors {
-    fg: Option<String>,
-    border: Option<String>,
-    line: Option<String>,
-    arrow: Option<String>,
-    corner: Option<String>,
-    junction: Option<String>,
+    fg: Option<Rgb>,
+    border: Option<Rgb>,
+    line: Option<Rgb>,
+    arrow: Option<Rgb>,
+    corner: Option<Rgb>,
+    junction: Option<Rgb>,
 }
 
 impl NormalizedThemeColors {
     pub(crate) fn from_theme(theme: &AsciiTheme) -> Self {
         Self {
-            fg: normalize_hex(role_color(CharRole::Text, theme)),
-            border: normalize_hex(role_color(CharRole::Border, theme)),
-            line: normalize_hex(role_color(CharRole::Line, theme)),
-            arrow: normalize_hex(role_color(CharRole::Arrow, theme)),
-            corner: normalize_hex(role_color(CharRole::Corner, theme)),
-            junction: normalize_hex(role_color(CharRole::Junction, theme)),
+            fg: parse_hex_rgb(role_color(CharRole::Text, theme)),
+            border: parse_hex_rgb(role_color(CharRole::Border, theme)),
+            line: parse_hex_rgb(role_color(CharRole::Line, theme)),
+            arrow: parse_hex_rgb(role_color(CharRole::Arrow, theme)),
+            corner: parse_hex_rgb(role_color(CharRole::Corner, theme)),
+            junction: parse_hex_rgb(role_color(CharRole::Junction, theme)),
         }
     }
 
-    fn get(&self, role: CharRole) -> Option<&str> {
+    fn get(&self, role: CharRole) -> Option<Rgb> {
         match role {
-            CharRole::Text => self.fg.as_deref(),
-            CharRole::Border => self.border.as_deref(),
-            CharRole::Line => self.line.as_deref(),
-            CharRole::Arrow => self.arrow.as_deref(),
-            CharRole::Corner => self.corner.as_deref(),
-            CharRole::Junction => self.junction.as_deref(),
+            CharRole::Text => self.fg,
+            CharRole::Border => self.border,
+            CharRole::Line => self.line,
+            CharRole::Arrow => self.arrow,
+            CharRole::Corner => self.corner,
+            CharRole::Junction => self.junction,
         }
     }
 }
+
+type RunKey = (Option<CharRole>, Option<Rgb>);
 
 /// Colorizes one canvas row directly into `out`, reusing `run_buf` across rows.
 pub(crate) fn colorize_line_into(
@@ -272,7 +275,7 @@ pub(crate) fn colorize_line_into(
     run_buf: &mut String,
     chars: &[char],
     roles: &[Option<CharRole>],
-    hexes: &[Option<&str>],
+    hexes: &[Option<Rgb>],
     theme_colors: &NormalizedThemeColors,
     mode: ColorMode,
 ) {
@@ -286,42 +289,36 @@ pub(crate) fn colorize_line_into(
     }
 
     run_buf.clear();
-    let mut current: Option<(Option<CharRole>, Option<&str>)> = None;
+    let mut current: Option<RunKey> = None;
 
-    let flush =
-        |out: &mut String, buf: &mut String, key: &mut Option<(Option<CharRole>, Option<&str>)>| {
-            if buf.is_empty() {
-                return;
-            }
-            let (role, hex_override) = key.unwrap_or((None, None));
-            // Theme colors may come from untrusted input: only emit validated hex.
-            let normalized_override = hex_override.and_then(normalize_hex);
-            let hex = normalized_override
-                .as_deref()
-                .or_else(|| role.and_then(|r| theme_colors.get(r)));
-            match mode {
-                ColorMode::Html => match hex {
-                    Some(hex) => {
-                        out.push_str("<span style=\"color:");
-                        out.push_str(hex);
-                        out.push_str("\">");
-                        push_escaped_html(out, buf);
-                        out.push_str("</span>");
-                    }
-                    None => push_escaped_html(out, buf),
-                },
-                _ => match hex {
-                    Some(hex) => {
-                        write_ansi_prefix(out, hex, mode);
-                        out.push_str(buf);
-                        out.push_str(RESET);
-                    }
-                    None => out.push_str(buf),
-                },
-            }
-            buf.clear();
-            *key = None;
-        };
+    let flush = |out: &mut String, buf: &mut String, key: &mut Option<RunKey>| {
+        if buf.is_empty() {
+            return;
+        }
+        let (role, hex_override) = key.unwrap_or((None, None));
+        let color = hex_override.or_else(|| role.and_then(|r| theme_colors.get(r)));
+        match mode {
+            ColorMode::Html => match color {
+                Some((r, g, b)) => {
+                    let _ = write!(out, "<span style=\"color:#{r:02x}{g:02x}{b:02x}");
+                    out.push_str("\">");
+                    push_escaped_html(out, buf);
+                    out.push_str("</span>");
+                }
+                None => push_escaped_html(out, buf),
+            },
+            _ => match color {
+                Some(hex) => {
+                    write_ansi_prefix(out, hex, mode);
+                    out.push_str(buf);
+                    out.push_str(RESET);
+                }
+                None => out.push_str(buf),
+            },
+        }
+        buf.clear();
+        *key = None;
+    };
 
     for (i, &ch) in chars.iter().enumerate() {
         if ch == '\0' {
@@ -365,12 +362,17 @@ pub fn colorize_line_with_hex(
     let mut out = String::with_capacity(chars.len() * 2);
     let mut run_buf = String::new();
     let theme_colors = NormalizedThemeColors::from_theme(theme);
+    let colors: Vec<_> = hexes
+        .iter()
+        .take(chars.len())
+        .map(|hex| hex.and_then(parse_hex_rgb))
+        .collect();
     colorize_line_into(
         &mut out,
         &mut run_buf,
         chars,
         roles,
-        hexes,
+        &colors,
         &theme_colors,
         mode,
     );
@@ -470,7 +472,7 @@ mod tests {
             ("#ffffff", 97),
         ] {
             let mut out = String::new();
-            write_ansi_prefix(&mut out, hex, ColorMode::Ansi16);
+            write_ansi_prefix(&mut out, parse_hex_rgb(hex).unwrap(), ColorMode::Ansi16);
             assert_eq!(out, format!("\x1b[{code}m"));
         }
     }

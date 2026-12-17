@@ -135,19 +135,15 @@ pub struct AsciiCanvas {
     roles: Vec<Vec<Option<CharRole>>>,
     /// Combining marks, variation selectors and joiners sparsely keyed by `(x, y)`.
     marks: HashMap<(usize, usize), String>,
-    /// Deduplicated per-cell hex color palette; stored indices are 1-based (`0` = none).
-    hex_palette: Vec<String>,
-    /// Reverse lookup into `hex_palette` for O(1) color interning.
-    hex_lookup: HashMap<String, u32>,
-    /// Lazily allocated per-cell palette indices (`0` = no override, `i` = `hex_palette[i - 1]`).
-    hexes: Vec<Vec<u32>>,
+    /// Inline RGB overrides use four bytes per colored cell, including the option tag.
+    hexes: Vec<Vec<Option<super::ansi::Rgb>>>,
     /// Cells currently allocated in one layer, summed over the rows.
     cells: usize,
 }
 
 impl AsciiCanvas {
     /// Cell budget (2,000,000 cells): at 5 bytes per uncolored cell (`char` + `Option<CharRole>`)
-    /// or 9 bytes per densely colored cell (+ `u32` palette index), keeping base canvas storage
+    /// or 9 bytes per densely colored cell (+ optional RGB), keeping base canvas storage
     /// within ~10–18 MB while preserving the existing dimension and cell contract.
     pub const MAX_CELLS: usize = 2_000_000;
     /// Largest width or height, so one absurd dimension cannot hide behind a small other one.
@@ -171,8 +167,6 @@ impl AsciiCanvas {
             rows: vec![vec![' '; width]; height],
             roles: vec![vec![None; width]; height],
             marks: HashMap::new(),
-            hex_palette: Vec::new(),
-            hex_lookup: HashMap::new(),
             hexes: Vec::new(),
             cells: width.saturating_mul(height),
         }
@@ -215,28 +209,7 @@ impl AsciiCanvas {
         if let Some(row) = self.hexes.get_mut(y)
             && let Some(cell) = row.get_mut(x)
         {
-            *cell = 0;
-        }
-    }
-
-    fn intern_hex(&mut self, hex: &str) -> u32 {
-        if let Some(&idx) = self.hex_lookup.get(hex) {
-            return idx;
-        }
-        let idx = u32::try_from(self.hex_palette.len() + 1).expect("hex palette overflow");
-        let owned = hex.to_string();
-        self.hex_palette.push(owned.clone());
-        self.hex_lookup.insert(owned, idx);
-        idx
-    }
-
-    #[inline]
-    fn hex_at(&self, x: usize, y: usize) -> Option<&str> {
-        let idx = *self.hexes.get(y)?.get(x)?;
-        if idx == 0 {
-            None
-        } else {
-            self.hex_palette.get((idx - 1) as usize).map(String::as_str)
+            *cell = None;
         }
     }
 
@@ -295,18 +268,17 @@ impl AsciiCanvas {
     /// line keeps its own shade, and a wide glyph still occupies both of its cells.
     pub fn set_colored(&mut self, x: usize, y: usize, ch: char, role: CharRole, hex: Option<&str>) {
         self.set(x, y, ch, role);
-        if let Some(hex) = hex
+        if let Some(rgb) = hex.and_then(crate::theme::parse_hex_rgb)
             && y < self.rows.len()
             && x < self.rows[y].len()
         {
-            let idx = self.intern_hex(hex);
             if y >= self.hexes.len() {
                 self.hexes.resize_with(y + 1, Vec::new);
             }
             if x >= self.hexes[y].len() {
-                self.hexes[y].resize(x + 1, 0);
+                self.hexes[y].resize(x + 1, None);
             }
-            self.hexes[y][x] = idx;
+            self.hexes[y][x] = Some(rgb);
         }
     }
 
@@ -520,7 +492,7 @@ impl AsciiCanvas {
         let mut run_buf = String::new();
         let mut chars_buf: Vec<char> = Vec::new();
         let mut roles_buf: Vec<Option<CharRole>> = Vec::new();
-        let mut hexes_buf: Vec<Option<&str>> = Vec::new();
+        let mut hexes_buf = Vec::new();
 
         for y in 0..=last_row {
             if y > 0 {
@@ -540,7 +512,7 @@ impl AsciiCanvas {
             let row_has_hex = self
                 .hexes
                 .get(y)
-                .is_some_and(|h| h.iter().take(trimmed_len).any(|&idx| idx != 0));
+                .is_some_and(|h| h.iter().take(trimmed_len).any(Option::is_some));
             let row_has_wide = row[..trimmed_len].contains(&WIDE_CONT);
 
             if !has_marks && !row_has_hex && !row_has_wide {
@@ -565,7 +537,11 @@ impl AsciiCanvas {
                     continue;
                 }
                 let role = role_row[x];
-                let hex = if row_has_hex { self.hex_at(x, y) } else { None };
+                let hex = if row_has_hex {
+                    self.hexes[y].get(x).copied().flatten()
+                } else {
+                    None
+                };
                 chars_buf.push(ch);
                 roles_buf.push(role);
                 if row_has_hex {
@@ -791,7 +767,7 @@ mod tests {
         // Colored cell overwritten by an uncolored cell drops the hex override.
         c.set_colored(0, 1, 'A', CharRole::Text, Some("#ff0000"));
         c.set_colored(1, 1, 'B', CharRole::Text, Some("#ff0000"));
-        assert_eq!(c.hex_palette.len(), 1, "identical hexes are deduplicated");
+        assert_eq!(c.hexes[1], [Some((255, 0, 0)); 2]);
         c.set(0, 1, 'A', CharRole::Text);
         let html = c.render_to_string(&AsciiTheme::default(), ColorMode::Html);
         let theme = AsciiTheme::default();
