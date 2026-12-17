@@ -67,8 +67,8 @@ pub fn display_size(
 
     if !bounds.fit_contain {
         return Ok((
-            bounds.width.unwrap_or(natural_width),
-            bounds.height.unwrap_or(natural_height),
+            usable(bounds.width).unwrap_or(natural_width),
+            usable(bounds.height).unwrap_or(natural_height),
         ));
     }
 
@@ -170,5 +170,17 @@ mod tests {
             display_size(2000.0, 1000.0, &bounds).unwrap(),
             (512.0, 1000.0)
         );
+    }
+
+    #[test]
+    fn invalid_explicit_dimensions_fall_back_to_natural_size() {
+        for value in [f32::NAN, f32::INFINITY, -1., 0.] {
+            let bounds = DisplayBounds {
+                width: Some(value),
+                height: Some(value),
+                ..Default::default()
+            };
+            assert_eq!(display_size(32., 16., &bounds), Ok((32., 16.)));
+        }
     }
 }

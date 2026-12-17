@@ -98,7 +98,13 @@ fn layout_vertical(chart: &XYChart, t: Typography) -> PositionedXYChart {
 
     let plot_w = metrics::PLOT_WIDTH;
     let plot_h = metrics::PLOT_HEIGHT;
-    let total_w = left + plot_w + right;
+    let legend_y = t.padding + if has_title { t.title_height } else { 0.0 } + t.legend_height / 2.0;
+    let (legend, total_w) = if has_legend {
+        build_legend(chart, left + plot_w + right, legend_y, t)
+    } else {
+        (Vec::new(), left + plot_w + right)
+    };
+    let plot_w = total_w - left - right;
     let total_h = top + plot_h + bottom;
 
     let plot_area = Rect {
@@ -170,13 +176,6 @@ fn layout_vertical(chart: &XYChart, t: Typography) -> PositionedXYChart {
         &category_labels,
     );
     let lines = layout_lines(chart, &x_scale, &y_scale, &category_labels);
-
-    let legend_y = t.padding + if has_title { t.title_height } else { 0.0 } + t.legend_height / 2.0;
-    let legend = if has_legend {
-        build_legend(chart, total_w / 2.0, legend_y, t)
-    } else {
-        Vec::new()
-    };
 
     let x_axis_line = [left, top + plot_h, left + plot_w, top + plot_h];
     let y_axis_line = [left, top, left, top + plot_h];
@@ -255,7 +254,13 @@ fn layout_horizontal(chart: &XYChart, t: Typography) -> PositionedXYChart {
 
     let plot_w = metrics::PLOT_WIDTH.max(max_value_label_width * 2.0);
     let plot_h = metrics::PLOT_HEIGHT;
-    let total_w = left + plot_w + right;
+    let legend_y = t.padding + if has_title { t.title_height } else { 0.0 } + t.legend_height / 2.0;
+    let (legend, total_w) = if has_legend {
+        build_legend(chart, left + plot_w + right, legend_y, t)
+    } else {
+        (Vec::new(), left + plot_w + right)
+    };
+    let plot_w = total_w - left - right;
     let total_h = top + plot_h + bottom;
 
     let plot_area = Rect {
@@ -324,13 +329,6 @@ fn layout_horizontal(chart: &XYChart, t: Typography) -> PositionedXYChart {
         &category_labels,
     );
     let lines = layout_lines_horizontal(chart, &cat_scale, &value_scale, &category_labels);
-
-    let legend_y = t.padding + if has_title { t.title_height } else { 0.0 } + t.legend_height / 2.0;
-    let legend = if has_legend {
-        build_legend(chart, total_w / 2.0, legend_y, t)
-    } else {
-        Vec::new()
-    };
 
     let x_axis_line = [left, top + plot_h, left + plot_w, top + plot_h];
     let y_axis_line = [left, top, left, top + plot_h];
@@ -664,7 +662,7 @@ fn clean_tick(value: f64, step: f64) -> f64 {
 }
 
 /// Centred legend row for charts with more than one series.
-fn build_legend(chart: &XYChart, center_x: f32, y: f32, t: Typography) -> Vec<LegendItem> {
+fn build_legend(chart: &XYChart, min_width: f32, y: f32, t: Typography) -> (Vec<LegendItem>, f32) {
     let mut items = Vec::new();
     let mut bar_index = 0;
     let mut line_index = 0;
@@ -697,12 +695,13 @@ fn build_legend(chart: &XYChart, center_x: f32, y: f32, t: Typography) -> Vec<Le
         .collect();
     let total_width =
         widths.iter().sum::<f32>() + (items.len().saturating_sub(1) as f32) * t.legend_item_gap;
-    let mut x = center_x - total_width / 2.0;
+    let canvas_width = min_width.max(total_width + 2.0 * t.padding);
+    let mut x = ((canvas_width - total_width) / 2.0).max(t.padding);
     for (item, width) in items.iter_mut().zip(widths) {
         item.x = x;
         x += width + t.legend_item_gap;
     }
-    items
+    (items, canvas_width)
 }
 
 #[cfg(test)]
@@ -811,6 +810,30 @@ mod tests {
                 "bar right {}",
                 bar.x + bar.width
             );
+        }
+    }
+
+    #[test]
+    fn wide_legends_fit_both_orientations() {
+        let mut chart = chart(&format!(
+            "xychart-beta\n x-axis [a, b]\n{}",
+            " bar [2, 8]\n".repeat(20)
+        ));
+        for horizontal in [false, true] {
+            chart.horizontal = horizontal;
+            let p = layout(&chart);
+            let t = p.typography;
+            assert_eq!(p.legend.len(), 20);
+            for item in p.legend {
+                assert!(item.x >= t.padding);
+                assert!(
+                    item.x
+                        + t.legend_swatch_w
+                        + t.legend_gap
+                        + estimate_text_width(&item.label, t.legend_size)
+                        <= p.width - t.padding + 0.01
+                );
+            }
         }
     }
 
