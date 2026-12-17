@@ -1,6 +1,8 @@
 //! 2D character + semantic-role canvas for Unicode / pure-ASCII box-drawing diagrams.
 
-use super::ansi::{AsciiTheme, CharRole, ColorMode, colorize_line_with_hex};
+use std::collections::HashMap;
+
+use super::ansi::{AsciiTheme, CharRole, ColorMode, NormalizedThemeColors, colorize_line_into};
 
 /// Sentinel stored in the trailing cell of a double-width (CJK / fullwidth) character.
 pub(crate) const WIDE_CONT: char = '\0';
@@ -131,17 +133,22 @@ impl Glyphs {
 pub struct AsciiCanvas {
     rows: Vec<Vec<char>>,
     roles: Vec<Vec<Option<CharRole>>>,
-    /// Combining marks, variation selectors and joiners attached to the glyph in the same cell.
-    marks: Vec<Vec<String>>,
-    /// Optional per-cell color override, used by multi-series charts.
-    hexes: Vec<Vec<Option<String>>>,
+    /// Combining marks, variation selectors and joiners sparsely keyed by `(x, y)`.
+    marks: HashMap<(usize, usize), String>,
+    /// Deduplicated per-cell hex color palette; stored indices are 1-based (`0` = none).
+    hex_palette: Vec<String>,
+    /// Reverse lookup into `hex_palette` for O(1) color interning.
+    hex_lookup: HashMap<String, u32>,
+    /// Lazily allocated per-cell palette indices (`0` = no override, `i` = `hex_palette[i - 1]`).
+    hexes: Vec<Vec<u32>>,
     /// Cells currently allocated in one layer, summed over the rows.
     cells: usize,
 }
 
 impl AsciiCanvas {
-    /// Largest number of cells one canvas may allocate (two megabytes of `char` per layer, four
-    /// layers in total). A chart that needs more is refused instead of exhausting memory.
+    /// Cell budget (2,000,000 cells): at 5 bytes per uncolored cell (`char` + `Option<CharRole>`)
+    /// or 9 bytes per densely colored cell (+ `u32` palette index), keeping base canvas storage
+    /// within ~10–18 MB while preserving the existing dimension and cell contract.
     pub const MAX_CELLS: usize = 2_000_000;
     /// Largest width or height, so one absurd dimension cannot hide behind a small other one.
     pub const MAX_DIMENSION: usize = 16_384;
@@ -163,8 +170,10 @@ impl AsciiCanvas {
         Self {
             rows: vec![vec![' '; width]; height],
             roles: vec![vec![None; width]; height],
-            marks: vec![vec![String::new(); width]; height],
-            hexes: vec![vec![None; width]; height],
+            marks: HashMap::new(),
+            hex_palette: Vec::new(),
+            hex_lookup: HashMap::new(),
+            hexes: Vec::new(),
             cells: width.saturating_mul(height),
         }
     }
@@ -181,8 +190,6 @@ impl AsciiCanvas {
         if y >= self.rows.len() {
             self.rows.resize_with(y + 1, Vec::new);
             self.roles.resize_with(y + 1, Vec::new);
-            self.marks.resize_with(y + 1, Vec::new);
-            self.hexes.resize_with(y + 1, Vec::new);
         }
         if x >= self.rows[y].len() {
             let added = x + 1 - self.rows[y].len();
@@ -192,10 +199,45 @@ impl AsciiCanvas {
             self.cells += added;
             self.rows[y].resize(x + 1, ' ');
             self.roles[y].resize(x + 1, None);
-            self.marks[y].resize(x + 1, String::new());
-            self.hexes[y].resize(x + 1, None);
         }
         true
+    }
+
+    #[inline]
+    fn clear_mark(&mut self, x: usize, y: usize) {
+        if !self.marks.is_empty() {
+            self.marks.remove(&(x, y));
+        }
+    }
+
+    #[inline]
+    fn clear_hex(&mut self, x: usize, y: usize) {
+        if let Some(row) = self.hexes.get_mut(y)
+            && let Some(cell) = row.get_mut(x)
+        {
+            *cell = 0;
+        }
+    }
+
+    fn intern_hex(&mut self, hex: &str) -> u32 {
+        if let Some(&idx) = self.hex_lookup.get(hex) {
+            return idx;
+        }
+        let idx = u32::try_from(self.hex_palette.len() + 1).expect("hex palette overflow");
+        let owned = hex.to_string();
+        self.hex_palette.push(owned.clone());
+        self.hex_lookup.insert(owned, idx);
+        idx
+    }
+
+    #[inline]
+    fn hex_at(&self, x: usize, y: usize) -> Option<&str> {
+        let idx = *self.hexes.get(y)?.get(x)?;
+        if idx == 0 {
+            None
+        } else {
+            self.hex_palette.get((idx - 1) as usize).map(String::as_str)
+        }
     }
 
     /// Empties one cell, taking along any wide glyph it is part of.
@@ -209,8 +251,8 @@ impl AsciiCanvas {
         if self.rows[y][x] == WIDE_CONT && x > 0 {
             self.rows[y][x - 1] = ' ';
             self.roles[y][x - 1] = None;
-            self.marks[y][x - 1].clear();
-            self.hexes[y][x - 1] = None;
+            self.clear_mark(x - 1, y);
+            self.clear_hex(x - 1, y);
         }
         if self.rows[y][x] != ' '
             && self.rows[y][x] != WIDE_CONT
@@ -219,13 +261,13 @@ impl AsciiCanvas {
         {
             self.rows[y][x + 1] = ' ';
             self.roles[y][x + 1] = None;
-            self.marks[y][x + 1].clear();
-            self.hexes[y][x + 1] = None;
+            self.clear_mark(x + 1, y);
+            self.clear_hex(x + 1, y);
         }
         self.rows[y][x] = ' ';
         self.roles[y][x] = None;
-        self.marks[y][x].clear();
-        self.hexes[y][x] = None;
+        self.clear_mark(x, y);
+        self.clear_hex(x, y);
     }
 
     /// Writes one cell without touching its neighbours (the caller erased them already).
@@ -235,8 +277,8 @@ impl AsciiCanvas {
         }
         self.rows[y][x] = ch;
         self.roles[y][x] = Some(role);
-        self.marks[y][x].clear();
-        self.hexes[y][x] = None;
+        self.clear_mark(x, y);
+        self.clear_hex(x, y);
     }
 
     /// Writes one character, detaching any wide glyph it lands on.
@@ -248,15 +290,23 @@ impl AsciiCanvas {
         self.put(x, y, ch, role);
     }
 
-    /// Writes one character and gives that cell its own color, ignoring the role palette.    ///
+    /// Writes one character and gives that cell its own color, ignoring the role palette.
     /// Multi-series terminal charts use this: the axis keeps the theme colors while each bar or
     /// line keeps its own shade, and a wide glyph still occupies both of its cells.
     pub fn set_colored(&mut self, x: usize, y: usize, ch: char, role: CharRole, hex: Option<&str>) {
         self.set(x, y, ch, role);
         if let Some(hex) = hex
-            && let Some(cell) = self.hexes.get_mut(y).and_then(|row| row.get_mut(x))
+            && y < self.rows.len()
+            && x < self.rows[y].len()
         {
-            *cell = Some(hex.to_string());
+            let idx = self.intern_hex(hex);
+            if y >= self.hexes.len() {
+                self.hexes.resize_with(y + 1, Vec::new);
+            }
+            if x >= self.hexes[y].len() {
+                self.hexes[y].resize(x + 1, 0);
+            }
+            self.hexes[y][x] = idx;
         }
     }
 
@@ -266,12 +316,15 @@ impl AsciiCanvas {
     /// leaves the other half behind. Zero-width marks (accents, variation selectors, joiners)
     /// are appended to the glyph before them instead of being dropped.
     pub fn write_text(&mut self, x: usize, y: usize, text: &str, role: CharRole) {
+        if x >= Self::MAX_DIMENSION || y >= Self::MAX_DIMENSION {
+            return;
+        }
         let mut col = x;
         let mut base: Option<usize> = None;
         for ch in text.chars() {
             if is_zero_width_mark(ch) {
                 if let Some(base) = base {
-                    self.marks[y][base].push(ch);
+                    self.marks.entry((base, y)).or_default().push(ch);
                 }
                 continue;
             }
@@ -306,6 +359,20 @@ impl AsciiCanvas {
         g: Glyphs,
     ) -> usize {
         let w = width.max(4);
+        if x.saturating_add(w) > Self::MAX_DIMENSION
+            || y >= Self::MAX_DIMENSION
+            || pad_x >= Self::MAX_DIMENSION
+        {
+            return 0;
+        }
+        let height = sections
+            .iter()
+            .fold(2 + sections.len().saturating_sub(1), |h, lines| {
+                h.saturating_add(lines.len())
+            });
+        if y.saturating_add(height) > Self::MAX_DIMENSION {
+            return 0;
+        }
         let mut cy = y;
 
         // Top border
@@ -363,7 +430,7 @@ impl AsciiCanvas {
         arrow_end: bool,
         g: Glyphs,
     ) {
-        if x1 == x2 {
+        if x1 == x2 || x1.max(x2).max(y) >= Self::MAX_DIMENSION {
             return;
         }
         let (lo, hi, forward) = if x1 < x2 {
@@ -401,7 +468,7 @@ impl AsciiCanvas {
         arrow_end: bool,
         g: Glyphs,
     ) {
-        if y1 == y2 {
+        if y1 == y2 || y1.max(y2).max(x) >= Self::MAX_DIMENSION {
             return;
         }
         let (lo, hi, down) = if y1 < y2 {
@@ -439,45 +506,98 @@ impl AsciiCanvas {
 
     /// Renders the canvas to a trimmed multi-line string with optional ANSI / HTML coloring.
     pub fn render_to_string(&self, theme: &AsciiTheme, mode: ColorMode) -> String {
-        let mut lines: Vec<String> = self
+        let last_non_empty = self
             .rows
             .iter()
-            .zip(self.roles.iter())
-            .zip(self.marks.iter())
-            .zip(self.hexes.iter())
-            .map(|(((row, role_row), mark_row), hex_row)| {
-                let trimmed_len = row
-                    .iter()
-                    .rposition(|&c| c != ' ')
-                    .map(|idx| idx + 1)
-                    .unwrap_or(0);
-                // Flatten to display characters: skip wide continuations (the wide glyph
-                // already prints both columns) and append each cell's combining marks.
-                let mut chars = Vec::with_capacity(trimmed_len);
-                let mut roles = Vec::with_capacity(trimmed_len);
-                let mut hexes = Vec::with_capacity(trimmed_len);
-                for x in 0..trimmed_len {
-                    if row[x] == WIDE_CONT {
-                        continue;
-                    }
-                    chars.push(row[x]);
-                    roles.push(role_row[x]);
-                    hexes.push(hex_row[x].as_deref());
-                    for mark in mark_row[x].chars() {
-                        chars.push(mark);
-                        roles.push(role_row[x]);
-                        hexes.push(hex_row[x].as_deref());
+            .rposition(|row| row.iter().any(|&c| c != ' ' && c != WIDE_CONT));
+        let Some(last_row) = last_non_empty else {
+            return String::new();
+        };
+
+        let theme_colors = NormalizedThemeColors::from_theme(theme);
+        let has_marks = !self.marks.is_empty();
+        let mut out = String::new();
+        let mut run_buf = String::new();
+        let mut chars_buf: Vec<char> = Vec::new();
+        let mut roles_buf: Vec<Option<CharRole>> = Vec::new();
+        let mut hexes_buf: Vec<Option<&str>> = Vec::new();
+
+        for y in 0..=last_row {
+            if y > 0 {
+                out.push('\n');
+            }
+            let row = &self.rows[y];
+            let role_row = &self.roles[y];
+            let trimmed_len = row
+                .iter()
+                .rposition(|&c| c != ' ')
+                .map(|idx| idx + 1)
+                .unwrap_or(0);
+            if trimmed_len == 0 {
+                continue;
+            }
+
+            let row_has_hex = self
+                .hexes
+                .get(y)
+                .is_some_and(|h| h.iter().take(trimmed_len).any(|&idx| idx != 0));
+            let row_has_wide = row[..trimmed_len].contains(&WIDE_CONT);
+
+            if !has_marks && !row_has_hex && !row_has_wide {
+                colorize_line_into(
+                    &mut out,
+                    &mut run_buf,
+                    &row[..trimmed_len],
+                    &role_row[..trimmed_len],
+                    &[],
+                    &theme_colors,
+                    mode,
+                );
+                continue;
+            }
+
+            chars_buf.clear();
+            roles_buf.clear();
+            hexes_buf.clear();
+            for x in 0..trimmed_len {
+                let ch = row[x];
+                if ch == WIDE_CONT {
+                    continue;
+                }
+                let role = role_row[x];
+                let hex = if row_has_hex { self.hex_at(x, y) } else { None };
+                chars_buf.push(ch);
+                roles_buf.push(role);
+                if row_has_hex {
+                    hexes_buf.push(hex);
+                }
+                if has_marks && let Some(mark_str) = self.marks.get(&(x, y)) {
+                    for mark in mark_str.chars() {
+                        chars_buf.push(mark);
+                        roles_buf.push(role);
+                        if row_has_hex {
+                            hexes_buf.push(hex);
+                        }
                     }
                 }
-                colorize_line_with_hex(&chars, &roles, &hexes, theme, mode)
-            })
-            .collect();
-
-        while lines.last().is_some_and(|l| l.is_empty()) {
-            lines.pop();
+            }
+            let hex_slice = if row_has_hex {
+                hexes_buf.as_slice()
+            } else {
+                &[]
+            };
+            colorize_line_into(
+                &mut out,
+                &mut run_buf,
+                &chars_buf,
+                &roles_buf,
+                hex_slice,
+                &theme_colors,
+                mode,
+            );
         }
 
-        lines.join("\n")
+        out
     }
 }
 
@@ -501,6 +621,15 @@ mod tests {
         assert!(AsciiCanvas::try_new(1, AsciiCanvas::MAX_DIMENSION + 1).is_none());
         // A product that would overflow `usize`.
         assert!(AsciiCanvas::try_new(usize::MAX, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn extreme_coordinates_are_ignored() {
+        let mut c = AsciiCanvas::new(1, 1);
+        c.write_text(usize::MAX, 0, "界", CharRole::Text);
+        assert_eq!(c.draw_box(usize::MAX, 0, 4, &[], 0, Glyphs::ASCII), 0);
+        assert_eq!(c.draw_box(0, 0, usize::MAX, &[], 0, Glyphs::ASCII), 0);
+        assert_eq!(c.get(0, 0), ' ');
     }
 
     /// Growth after construction is bounded too: a long label used to widen its row without any
@@ -641,5 +770,62 @@ mod tests {
         assert_eq!(str_display_width(lines[1]), box_w);
         assert_eq!(str_display_width(lines[2]), box_w);
         assert_eq!(lines[1], "│ 中文测试 │");
+    }
+
+    #[test]
+    fn overwriting_marked_or_colored_cells_clears_stale_marks_and_hexes() {
+        let mut c = AsciiCanvas::new(10, 2);
+        // Combining mark on a wide glyph, then overwritten via its continuation cell.
+        c.write_text(1, 0, "中\u{0301}", CharRole::Text);
+        assert!(!c.marks.is_empty());
+        c.set(2, 0, 'X', CharRole::Border);
+        assert!(
+            c.marks.is_empty(),
+            "erasing a wide glyph via its continuation cell must drop its sparse marks"
+        );
+        assert_eq!(
+            c.render_to_string(&AsciiTheme::default(), ColorMode::None),
+            "  X"
+        );
+
+        // Colored cell overwritten by an uncolored cell drops the hex override.
+        c.set_colored(0, 1, 'A', CharRole::Text, Some("#ff0000"));
+        c.set_colored(1, 1, 'B', CharRole::Text, Some("#ff0000"));
+        assert_eq!(c.hex_palette.len(), 1, "identical hexes are deduplicated");
+        c.set(0, 1, 'A', CharRole::Text);
+        let html = c.render_to_string(&AsciiTheme::default(), ColorMode::Html);
+        let theme = AsciiTheme::default();
+        assert!(
+            html.contains(&format!("<span style=\"color:{}\">A</span>", theme.fg)),
+            "overwritten cell must revert to role color: {html}"
+        );
+        assert!(
+            html.contains("<span style=\"color:#ff0000\">B</span>"),
+            "adjacent colored cell keeps its palette color: {html}"
+        );
+    }
+
+    #[test]
+    fn colored_and_marked_canvas_matches_across_all_color_modes() {
+        let mut c = AsciiCanvas::new(1, 1);
+        c.write_text(0, 0, "中e\u{0301}", CharRole::Text);
+        c.set_colored(4, 0, '█', CharRole::Text, Some("#22c55e"));
+        c.set_colored(5, 0, '█', CharRole::Text, Some("#22c55e"));
+        c.set_colored(6, 0, '▓', CharRole::Text, Some("#3b82f6"));
+        c.write_text(0, 2, "a<b&c>", CharRole::Border);
+
+        let theme = AsciiTheme::default();
+        let plain = c.render_to_string(&theme, ColorMode::None);
+        assert_eq!(plain, "中e\u{0301} █\u{2588}▓\n\na<b&c>");
+
+        for mode in [ColorMode::Ansi16, ColorMode::Ansi256, ColorMode::TrueColor] {
+            let colored = c.render_to_string(&theme, mode);
+            assert!(colored.contains("\x1b["), "mode {mode:?} emits ANSI codes");
+            assert!(colored.contains("\x1b[0m"), "mode {mode:?} emits reset");
+        }
+        let html = c.render_to_string(&theme, ColorMode::Html);
+        assert!(html.contains("#22c55e"));
+        assert!(html.contains("#3b82f6"));
+        assert!(html.contains("a&lt;b&amp;c&gt;"));
     }
 }

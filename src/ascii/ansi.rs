@@ -76,7 +76,7 @@ pub fn detect_color_mode_with(
     if colorterm == "truecolor" || colorterm == "24bit" {
         return ColorMode::TrueColor;
     }
-    if term.contains("256color") || term.contains("256") {
+    if term.contains("256") {
         return ColorMode::Ansi256;
     }
     if !term.is_empty() && term != "dumb" {
@@ -188,24 +188,21 @@ fn write_ansi_prefix(out: &mut String, hex: &str, mode: ColorMode) {
             let _ = write!(out, "{ESC}38;5;{}m", rgb_to_256(r, g, b));
         }
         ColorMode::Ansi16 => {
-            let luma = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
-            let bright = if luma > 100.0 { 0 } else { 60 };
-            let code = if r > 180 && g < 100 && b < 100 {
-                31
-            } else if g > 180 && r < 100 && b < 100 {
-                32
-            } else if r > 150 && g > 150 && b < 100 {
-                33
-            } else if b > 180 && r < 100 && g < 100 {
-                34
-            } else if r > 150 && b > 150 && g < 100 {
-                35
-            } else if g > 150 && b > 150 && r < 100 {
-                36
-            } else if luma < 50.0 {
-                30
+            let high = r.max(g).max(b);
+            let low = r.min(g).min(b);
+            // Pick the nearest of the six ANSI hues. Channels above the midpoint
+            // contribute their RGB bit to the ANSI foreground index.
+            let code = if high - low < 24 {
+                if high < 128 { 30 } else { 37 }
             } else {
-                37
+                let bit = |v: u8| u8::from(v - low >= (high - low).div_ceil(2));
+                30 + bit(r) + 2 * bit(g) + 4 * bit(b)
+            };
+            // ANSI 90..97 are the brighter variants of 30..37.
+            let bright = if high >= 192 || (code == 30 && high >= 64) {
+                60
+            } else {
+                0
             };
             let _ = write!(out, "{ESC}{}m", code + bright);
         }
@@ -234,25 +231,62 @@ pub fn colorize_line(
     colorize_line_with_hex(chars, roles, &[], theme, mode)
 }
 
-/// [`colorize_line`] with an optional per-cell hex override.
-///
-/// A cell with its own color (a chart series) is grouped by that color instead of its role, so
-/// multi-series output stays compact and the axis keeps the theme palette. `hexes` may be
-/// shorter than `chars`; missing entries fall back to the role color.
-pub fn colorize_line_with_hex(
+/// Pre-normalized role colors so multi-line canvas rendering does not re-parse and re-allocate
+/// the same theme hex strings on every run.
+pub(crate) struct NormalizedThemeColors {
+    fg: Option<String>,
+    border: Option<String>,
+    line: Option<String>,
+    arrow: Option<String>,
+    corner: Option<String>,
+    junction: Option<String>,
+}
+
+impl NormalizedThemeColors {
+    pub(crate) fn from_theme(theme: &AsciiTheme) -> Self {
+        Self {
+            fg: normalize_hex(role_color(CharRole::Text, theme)),
+            border: normalize_hex(role_color(CharRole::Border, theme)),
+            line: normalize_hex(role_color(CharRole::Line, theme)),
+            arrow: normalize_hex(role_color(CharRole::Arrow, theme)),
+            corner: normalize_hex(role_color(CharRole::Corner, theme)),
+            junction: normalize_hex(role_color(CharRole::Junction, theme)),
+        }
+    }
+
+    fn get(&self, role: CharRole) -> Option<&str> {
+        match role {
+            CharRole::Text => self.fg.as_deref(),
+            CharRole::Border => self.border.as_deref(),
+            CharRole::Line => self.line.as_deref(),
+            CharRole::Arrow => self.arrow.as_deref(),
+            CharRole::Corner => self.corner.as_deref(),
+            CharRole::Junction => self.junction.as_deref(),
+        }
+    }
+}
+
+/// Colorizes one canvas row directly into `out`, reusing `run_buf` across rows.
+pub(crate) fn colorize_line_into(
+    out: &mut String,
+    run_buf: &mut String,
     chars: &[char],
     roles: &[Option<CharRole>],
     hexes: &[Option<&str>],
-    theme: &AsciiTheme,
+    theme_colors: &NormalizedThemeColors,
     mode: ColorMode,
-) -> String {
+) {
     if matches!(mode, ColorMode::None | ColorMode::Auto) {
-        return chars.iter().copied().filter(|&c| c != '\0').collect();
+        for &ch in chars {
+            if ch != '\0' {
+                out.push(ch);
+            }
+        }
+        return;
     }
 
-    let mut out = String::with_capacity(chars.len() * 2);
+    run_buf.clear();
     let mut current: Option<(Option<CharRole>, Option<&str>)> = None;
-    let mut buf = String::new();
 
     let flush =
         |out: &mut String, buf: &mut String, key: &mut Option<(Option<CharRole>, Option<&str>)>| {
@@ -261,23 +295,24 @@ pub fn colorize_line_with_hex(
             }
             let (role, hex_override) = key.unwrap_or((None, None));
             // Theme colors may come from untrusted input: only emit validated hex.
-            let hex = hex_override
-                .and_then(normalize_hex)
-                .or_else(|| role.and_then(|role| normalize_hex(role_color(role, theme))));
-            match (mode, role) {
-                (ColorMode::Html, _) => match hex {
+            let normalized_override = hex_override.and_then(normalize_hex);
+            let hex = normalized_override
+                .as_deref()
+                .or_else(|| role.and_then(|r| theme_colors.get(r)));
+            match mode {
+                ColorMode::Html => match hex {
                     Some(hex) => {
                         out.push_str("<span style=\"color:");
-                        out.push_str(&hex);
+                        out.push_str(hex);
                         out.push_str("\">");
                         push_escaped_html(out, buf);
                         out.push_str("</span>");
                     }
                     None => push_escaped_html(out, buf),
                 },
-                (_, _) => match hex {
+                _ => match hex {
                     Some(hex) => {
-                        write_ansi_prefix(out, &hex, mode);
+                        write_ansi_prefix(out, hex, mode);
                         out.push_str(buf);
                         out.push_str(RESET);
                     }
@@ -295,21 +330,50 @@ pub fn colorize_line_with_hex(
         let role = roles.get(i).copied().flatten();
         let hex = hexes.get(i).copied().flatten();
         if ch == ' ' {
-            flush(&mut out, &mut buf, &mut current);
+            flush(out, run_buf, &mut current);
             out.push(' ');
             continue;
         }
         let key = (role, hex);
         if current == Some(key) {
-            buf.push(ch);
+            run_buf.push(ch);
         } else {
-            flush(&mut out, &mut buf, &mut current);
-            buf.push(ch);
+            flush(out, run_buf, &mut current);
+            run_buf.push(ch);
             current = Some(key);
         }
     }
-    flush(&mut out, &mut buf, &mut current);
+    flush(out, run_buf, &mut current);
+}
 
+/// [`colorize_line`] with an optional per-cell hex override.
+///
+/// A cell with its own color (a chart series) is grouped by that color instead of its role, so
+/// multi-series output stays compact and the axis keeps the theme palette. `hexes` may be
+/// shorter than `chars`; missing entries fall back to the role color.
+pub fn colorize_line_with_hex(
+    chars: &[char],
+    roles: &[Option<CharRole>],
+    hexes: &[Option<&str>],
+    theme: &AsciiTheme,
+    mode: ColorMode,
+) -> String {
+    if matches!(mode, ColorMode::None | ColorMode::Auto) {
+        return chars.iter().copied().filter(|&c| c != '\0').collect();
+    }
+
+    let mut out = String::with_capacity(chars.len() * 2);
+    let mut run_buf = String::new();
+    let theme_colors = NormalizedThemeColors::from_theme(theme);
+    colorize_line_into(
+        &mut out,
+        &mut run_buf,
+        chars,
+        roles,
+        hexes,
+        &theme_colors,
+        mode,
+    );
     out
 }
 
@@ -394,5 +458,20 @@ mod tests {
         assert!(ascii.border.starts_with('#'));
         assert!(ascii.line.starts_with('#'));
         assert!(ascii.arrow.starts_with('#'));
+    }
+
+    #[test]
+    fn ansi16_preserves_hue_and_intensity() {
+        for (hex, code) in [
+            ("#3b82f6", 94),
+            ("#22c55e", 92),
+            ("#aa3333", 31),
+            ("#999999", 37),
+            ("#ffffff", 97),
+        ] {
+            let mut out = String::new();
+            write_ansi_prefix(&mut out, hex, ColorMode::Ansi16);
+            assert_eq!(out, format!("\x1b[{code}m"));
+        }
     }
 }
