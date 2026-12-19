@@ -150,6 +150,7 @@ nsh-mermaid-cli --worker
 - [Rust 快速开始](docs/quickstart-rust.md)：无头 SVG / PNG / 终端渲染、Shiki 主题、XY Chart、常见问题
 - [CLI 与 Worker 指南](docs/cli.md)：预编译下载、文件/管道参数、NDJSON Worker 与 `strict` 诊断协议
 - [兼容性清单](docs/compatibility.md)：图表类型覆盖、样例矩阵、人工视觉对照与字体说明
+- [AI Agent 接入技能（SKILL.md）](SKILL.md)：面向 AI 编程助手的快速接入路由、代码模板与约束清单
 - [变更记录与升级指南](CHANGELOG.md)：各版本变更与破坏性升级迁移说明（含 `0.7 -> 0.8`）
 
 ### Cargo Features

@@ -150,6 +150,7 @@ Also supports **Mono Mode** (derive a full palette from just `bg` + `fg`) and di
 - [Rust Quick Start](docs/quickstart-rust.md): headless SVG / PNG / terminal output, Shiki themes, XY charts, troubleshooting
 - [CLI & Worker Guide](docs/cli.md): prebuilt downloads, file/pipe options, NDJSON worker, `strict` diagnostic mode
 - [Compatibility Matrix](docs/compatibility.md): diagram coverage, runnable samples, visual checks, font notes
+- [AI Agent Skill (SKILL.md)](SKILL.md): integration routing, copy-paste snippets, and constraints for AI coding agents
 - [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.7 -> 0.8`)
 
 ### Feature Flags
