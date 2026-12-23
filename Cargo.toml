@@ -3,7 +3,7 @@ name = "nsh-mermaid"
 version = "0.8.0"
 edition = "2024"
 # The crate code needs 1.88; the dependencies lift it: `merman 0.12` needs 1.95 for the
-# headless engine, and the `nsh` feature's `nsh-core 0.9` needs 1.97. Cargo applies
+# headless engine, and the `nsh` feature's `nsh-core 0.11` needs 1.97. Cargo applies
 # `rust-version` to the package as a whole and cannot lower it per feature, so it reports the
 # highest of the three. The READMEs say the same thing instead of promising 1.95.
 rust-version = "1.97"
@@ -40,7 +40,7 @@ required-features = ["cli"]
 
 [dependencies]
 merman = { version = "0.12.4", features = ["ascii"] }
-nsh-core = { version = "0.9", optional = true }
+nsh-core = { version = "0.11.0", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 resvg = { version = "0.51", optional = true, default-features = false, features = ["text", "system-fonts"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -51,8 +51,8 @@ svgtypes = "0.16"
 png = "0.18"
 # The view's own tests mount a real app on an engine without a window, so the async render
 # path (placeholder, background commit, stale-result drop) runs for real.
-nsh-testing = { version = "0.9", default-features = false }
-nsh-engine = "0.9"
+nsh-testing = { version = "0.11.0", default-features = false }
+nsh-engine = "0.11.0"
 
 [profile.release]
 # Optimize for binary size: `merman` and stdlib generics otherwise bloat the CLI to ~33 MB.
