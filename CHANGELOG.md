@@ -2,6 +2,12 @@
 
 语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。`0.7.0` 是破坏性升级：`RenderError` 与 `RenderLimits` 标为 `#[non_exhaustive]`。`0.8.0` 是破坏性升级：`RenderedDiagram` 字段改为只读访问器并按需生成 Data URI，`AsciiRenderOptions` 新增 `limits` 字段。
 
+## 未发布
+
+### 新增与变更
+
+- **依赖升级到 NSH 0.11**：`nsh-core`、`nsh-testing`、`nsh-engine` 从 `0.9` 升到 `0.11.0`，`nsh.json` 的 `nsh` 改为 `>=0.11`。NSH 的各个 crate 要求版本完全一致，所以 NSH 0.10 及更早版本的应用请继续使用 `0.8.0`。无头引擎与 CLI 不受影响，最低 Rust 版本仍为 1.97。
+
 ## 0.8.0 — 2026-12-17
 
 ### 破坏性变更与迁移
