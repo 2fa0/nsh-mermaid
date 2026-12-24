@@ -1,0 +1,28 @@
+title: nsh-mermaid
+description: Browserless, pure-Rust Mermaid rendering to resvg-safe SVG, PNG, or terminal ASCII — with a CLI, JSON worker, and Native Shell (NSH) components.
+url: https://2fa0.github.io
+baseurl: /nsh-mermaid
+
+theme: jekyll-theme-primer
+
+plugins:
+  - jekyll-sitemap
+  - jekyll-seo-tag
+  - jekyll-optional-front-matter
+  - jekyll-titles-from-headings
+  - jekyll-relative-links
+
+relative_links:
+  enabled: true
+  collections: false
+
+titles_from_headings:
+  enabled: true
+  strip_title: false
+  collections: false
+
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
