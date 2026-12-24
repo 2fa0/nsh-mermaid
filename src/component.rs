@@ -787,9 +787,12 @@ pub struct MermaidViewProps {
     pub node_spacing: Prop<Option<f32>>,
     /// Optional vertical spacing between layers / ranks.
     pub layer_spacing: Prop<Option<f32>>,
-    /// Optional flowchart layout engine (`"auto"`, `"shoal"`, or `"dagre"`).
+    /// Optional flowchart layout engine (`"auto"`, `"shoal"`, or `"dagre"`). Like `theme`, an
+    /// unknown name falls back to `"auto"` instead of failing the view; the export bridge and
+    /// the CLI reject unknown names.
     pub layout: Prop<Option<String>>,
     /// Optional flowchart edge curve (`"basis"`, `"linear"`, `"step"`, `"step-after"`, etc.).
+    /// An unknown name falls back to no curve, matching `layout`.
     pub curve: Prop<Option<String>>,
     /// Optional raw CSS rules injected into the SVG `<style>` block.
     pub custom_css: Prop<Option<String>>,
@@ -1148,14 +1151,14 @@ pub fn MermaidView(props: MermaidViewProps) -> impl IntoElement {
         }))
 }
 
-fn parse_bridge_options(raw_json: &str) -> (RenderOptions, f32) {
+fn parse_bridge_options(raw_json: &str) -> Result<(RenderOptions, f32), String> {
     let parsed = if raw_json.trim().is_empty() {
         None
     } else {
         serde_json::from_str::<JsonValue>(raw_json).ok()
     };
     let Some(obj) = parsed.as_ref().and_then(JsonValue::as_object) else {
-        return (RenderOptions::default(), 2.0);
+        return Ok((RenderOptions::default(), 2.0));
     };
     let scale = obj
         .get("scale")
@@ -1193,6 +1196,32 @@ fn parse_bridge_options(raw_json: &str) -> (RenderOptions, f32) {
 
     let str_opt = |key: &str| obj.get(key).and_then(JsonValue::as_str).map(str::to_owned);
     let f32_opt = |key: &str| obj.get(key).and_then(JsonValue::as_f64).map(|v| v as f32);
+    // Unlike the component props (which stay lossy like `theme`), an export call is an explicit
+    // request: a misspelled or non-string layout or curve is an error instead of a silent fallback.
+    let layout = match obj.get("layout") {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(raw)) => FlowchartLayout::from_name(raw)
+            .map(Some)
+            .ok_or_else(|| format!("Unknown layout `{raw}`")),
+        Some(other) => Err(format!("`layout` must be a string, got `{other}`")),
+    }?;
+    let curve = match obj.get("curve") {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(raw)) => EdgeCurve::from_name(raw)
+            .map(Some)
+            .ok_or_else(|| format!("Unknown curve `{raw}`")),
+        Some(other) => Err(format!("`curve` must be a string, got `{other}`")),
+    }?;
+    let node_spacing = f32_opt("nodeSpacing");
+    let layer_spacing = f32_opt("layerSpacing");
+    if layout == Some(FlowchartLayout::Shoal)
+        && (curve.is_some() || node_spacing.is_some() || layer_spacing.is_some())
+    {
+        return Err(
+            "`layout: \"shoal\"` has fixed spacing and no curve support, so `curve`, `nodeSpacing` and `layerSpacing` would be ignored: use `layout: \"dagre\"` or `layout: \"auto\"`"
+                .to_string(),
+        );
+    }
     let colors = obj.get("colors").and_then(JsonValue::as_object);
     let color_str = |key: &str| {
         colors
@@ -1218,12 +1247,10 @@ fn parse_bridge_options(raw_json: &str) -> (RenderOptions, f32) {
             border: color_str("border"),
             font: str_opt("font"),
             padding: f32_opt("padding"),
-            node_spacing: f32_opt("nodeSpacing"),
-            layer_spacing: f32_opt("layerSpacing"),
-            layout: str_opt("layout")
-                .as_deref()
-                .and_then(FlowchartLayout::from_name),
-            curve: str_opt("curve").as_deref().and_then(EdgeCurve::from_name),
+            node_spacing,
+            layer_spacing,
+            layout,
+            curve,
             custom_css: str_opt("customCss"),
             stroke_width: f32_opt("strokeWidth"),
             border_radius: f32_opt("borderRadius"),
@@ -1239,7 +1266,7 @@ fn parse_bridge_options(raw_json: &str) -> (RenderOptions, f32) {
     } else {
         opts
     };
-    (opts, scale)
+    Ok((opts, scale))
 }
 
 #[cfg(all(feature = "png", not(target_arch = "wasm32")))]
@@ -1318,13 +1345,20 @@ impl MermaidBridge {
     }
 
     /// Returns the rendered SVG markup for `code` (hitting the shared LRU cache when available).
+    ///
+    /// Rejects with an error when `options_json` names an unknown `layout` / `curve`, or pairs
+    /// `layout: "shoal"` with `curve` / `nodeSpacing` / `layerSpacing`.
     pub async fn get_svg(code: String, options_json: String) -> Result<String, String> {
-        render_for_export(code, parse_bridge_options(&options_json).0)
+        let (options, _scale) = parse_bridge_options(&options_json)?;
+        render_for_export(code, options)
             .await
             .map(|diagram| diagram.svg().to_owned())
     }
 
     /// Rasterizes `code` to a Base64-encoded PNG data URI (`data:image/png;base64,...`).
+    ///
+    /// Rejects with an error when `options_json` names an unknown `layout` / `curve`, or pairs
+    /// `layout: "shoal"` with `curve` / `nodeSpacing` / `layerSpacing`.
     pub async fn export_png_base64(code: String, options_json: String) -> Result<String, String> {
         #[cfg(feature = "png")]
         {
@@ -1332,7 +1366,7 @@ impl MermaidBridge {
             // the blocking pool, behind its own gate: its memory profile (a full RGBA buffer)
             // is different from Mermaid's, so it gets a budget of its own instead of sharing the
             // render one.
-            let (opts, scale) = parse_bridge_options(&options_json);
+            let (opts, scale) = parse_bridge_options(&options_json)?;
             let diagram = render_for_export(code, opts).await?;
             run_bridge_work(
                 move || {
@@ -1367,6 +1401,34 @@ mod tests {
             RenderedDiagram::new(format!("<svg width=\"{width}\"/>"), width, width / 2.0)
                 .expect("valid test diagram"),
         )
+    }
+
+    #[test]
+    fn bridge_options_validate_layout_curve_and_shoal_conflicts() {
+        assert!(parse_bridge_options(r#"{"layout":"typo"}"#).is_err());
+        assert!(parse_bridge_options(r#"{"curve":"typo"}"#).is_err());
+        assert!(parse_bridge_options(r#"{"layout":123}"#).is_err());
+        assert!(parse_bridge_options(r#"{"curve":true}"#).is_err());
+        for conflict in [
+            r#"{"layout":"shoal","curve":"linear"}"#,
+            r#"{"layout":"shoal","nodeSpacing":40}"#,
+            r#"{"layout":"shoal","layerSpacing":40}"#,
+        ] {
+            assert!(
+                parse_bridge_options(conflict).is_err(),
+                "{conflict} must be rejected"
+            );
+        }
+        let (opts, _) = parse_bridge_options(r#"{"layout":"shoal"}"#).expect("shoal alone ok");
+        assert_eq!(opts.layout, FlowchartLayout::Shoal);
+        let (opts, _) = parse_bridge_options(
+            r#"{"layout":"dagre","curve":"step-after","nodeSpacing":40,"layerSpacing":50}"#,
+        )
+        .expect("dagre with spacing and curve ok");
+        assert_eq!(opts.layout, FlowchartLayout::Dagre);
+        assert_eq!(opts.curve, Some(EdgeCurve::StepAfter));
+        assert_eq!(opts.node_spacing, Some(40.0));
+        assert_eq!(opts.layer_spacing, Some(50.0));
     }
 
     /// The event a host receives is a contract with the TS types: `{ width, height }` about the

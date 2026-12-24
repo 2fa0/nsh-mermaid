@@ -8,15 +8,17 @@
 
 - **`RenderOptions` 与 `RenderOptionOverrides` 标记 `#[non_exhaustive]` 并新增 `layout` / `curve` 字段**：外部结构体字面量构造需改用 `RenderOptions::default()` / `RenderOptions::with_theme(...)` 配合 builder 方法，或 `let mut o = RenderOptionOverrides::default(); o.layout = ...;`。此后新增渲染选项不再破坏下游编译。
 - **`MermaidViewProps` 新增 `layout` 与 `curve` 字段**：字段数从 34 个扩到 36 个，新增 `layout: Prop<Option<String>>` 与 `curve: Prop<Option<String>>`（对应 TSX `layout` / `curve`）。使用 `mermaid_view()` builder 的代码无需改动；逐字段构造结构体字面量的调用方需补 `..Default::default()`。
-- **默认视觉输出与配色行为变更**：带调色板渲染默认启用 SVG 视觉润色（不透明圆角边标签药丸、流程图/状态图节点默认 `6px` 圆角、默认 `1.5px`/`1.25px` 描边、`gantt` 网格柔和化、`pie` 标题全图居中、`classDiagram` 成员左边距），并优化默认调色板混色权重。如需关闭默认圆角或描边权重，可显式传入 `border_radius(0.0)` 或 `stroke_width(...)`。
+- **默认视觉输出与配色行为变更**：带调色板渲染默认启用 SVG 视觉润色（不透明圆角边标签药丸、流程图/状态图节点默认 `6px` 圆角、默认 `1.5px`/`1.25px` 描边、`gantt` 网格柔和化、`pie` 标题全图居中），并优化默认调色板混色权重。如需关闭默认圆角或描边权重，可显式传入 `border_radius(0.0)` 或 `stroke_width(...)`。
+- **`--layout shoal` 与曲线 / 间距互斥**：Shoal 布局固定间距且不支持曲线，CLI 同时传入 `--curve` / `--node-spacing` / `--layer-spacing` 会以退出码 `2` 报错；JSON 与 Worker 请求返回 `errorCode: "layout_conflict"`（不受 `strict` 影响）；`MermaidBridge` 的导出入口直接 reject。需要曲线或自定义间距请用 `dagre`（或 `auto`）。
+- **`MermaidBridge` 导出入口严格校验选项**：`get_svg` / `export_png_base64` 遇到未知的 `layout` / `curve` 名字会 reject，不再静默回落。`<MermaidDiagram>` / `<MermaidViewer>` 的 `layout` / `curve` 属性与 `theme` 保持一致，仍是宽松回落。
 
 ### 新增与变更
 
 - **流程图布局引擎与连线曲线控制**：新增公开枚举 `FlowchartLayout`（`Auto` / `Shoal` / `Dagre`）与 `EdgeCurve`（`Basis` / `Linear` / `Step` / `StepBefore` / `StepAfter` / `Natural` / `Cardinal` / `MonotoneX` / `MonotoneY`），可在复杂流程图出现连线重合时切换 `dagre` 布局或 `linear` / `step` / `monotone-x` 曲线。`FlowchartLayout::Auto` 在指定间距或 `curve` 时自动启用 Dagre 路径。已完整接入 Rust API、CLI（`--layout`、`--curve`）、JSON / NDJSON Worker 协议（`"layout"`、`"curve"`，严格模式遇到未知值返回 `unknown_layout` / `unknown_curve`）以及 NSH / TSX 组件（`<MermaidDiagram>` / `<MermaidViewer>` / `MermaidBridge`）。
 - **SVG 视觉润色管线（`svg::polish`）**：
-  - 边标签不再与连线重叠发灰：跳过 Merman 占位隐形矩形，将可见背景 `<rect>` 扩展为不透明圆角药丸，同步更新内联 `style` 并按比例扩展外层嵌套 `<svg>` 视口与 `viewBox`，防止 `resvg` 光栅化裁切留白或圆角；透明模式下自动使用 `surface` 填充配 `0.75px` `inner_stroke` 细描边。
+  - 边标签不再与连线重叠发灰：跳过 Merman 占位隐形矩形，将可见背景 `<rect>` 扩展为不透明圆角药丸，同步更新内联 `style` 并按比例扩展外层嵌套 `<svg>` 视口与 `viewBox`，防止 `resvg` 光栅化裁切留白或圆角；透明模式下药丸用 `surface` 填充、不带描边，避免相邻标签的药丸边框叠在一起。
+  - `classDiagram` 类图排版修正：成员与方法行从 Merman `foreignObject` 回落的居中锚点恢复为左对齐（`text-anchor="start"`，RTL 对齐右起边）并保持 `overflow:visible`，配合无衬线校准字宽测算与默认 `class.padding: 16`（可由源码 `%%{init}%%` 覆盖），避免长成员名在 `resvg` 下向左右溢出边框。
   - `gantt` 甘特图将 `stroke="currentColor"` / `fill="#000"` 网格线与刻度文字替换为柔和虚线与主题辅助文字色。
-  - `classDiagram` 类图左对齐成员标签增加左边距，避免文字紧贴边框。
   - `pie` 饼图标题按包含图例在内的完整 `viewBox` 水平居中，并正确跳过 `<style>` 块与已闭合的兄弟 `<g>`。
 - **默认配色层级优化**：微调 `DiagramColors::resolve()` 与 CSS 变量模式（`css_vars`）的混色权重，拉大画布、节点表面、描边、连线与次级文字的视觉对比度，同时保持既有亮度单调层级。
 - **CLI 文件模式补齐排版与样式参数**：`nsh-mermaid-cli render` 新增 `--layout`、`--curve`、`--node-spacing`、`--layer-spacing`、`--padding`、`--font`、`--font-size`、`--stroke-width`、`--border-radius`；这些参数仅限 SVG / PNG 输出，对终端格式（`unicode` / `ascii`）传入时以退出码 `2` 明确报错。

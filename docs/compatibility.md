@@ -91,17 +91,19 @@ NSH 应用（需要原生组件和 `theme="auto"` 跟随深浅色）：
 
 ```toml
 [dependencies]
-nsh-mermaid = "0.9"
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0" }
 ```
 
 纯 Rust 无头调用（不需要 NSH 运行时；要 PNG 再加 `png`）：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.9", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0", default-features = false, features = ["fast", "png"] }
 ```
 
 两段分开写是有意的：同一份 `[dependencies]` 里放两行 `nsh-mermaid` 会重复键，复制过来直接编译失败。
+
+`nsh-mermaid` 目前只以 Git tag 发布，尚未上传 crates.io；因此依赖一律用 `git` + `tag` 写法。
 
 0.4.0 把 `MermaidViewProps` 从 23 个字段扩到 31 个，新增 `fit` / `max_width` / `max_height` / `streaming` / `stream_id` / `stream_version` / `debounce_ms` / `show_stream_stats`。用 `mermaid_view()` builder 的调用方不用改；逐字段写结构体字面量的调用方需要补上 `..Default::default()`。
 
@@ -133,11 +135,13 @@ nsh-mermaid = { version = "0.9", default-features = false, features = ["fast", "
 
 - `RenderOptions` 与 `RenderOptionOverrides` 新增 `layout`（`FlowchartLayout`）与 `curve`（`EdgeCurve`）字段，并标记 `#[non_exhaustive]`：外部结构体字面量构造需改用 `Default::default()` 配合 builder 或字段赋值。
 - `MermaidViewProps` 从 34 个字段扩到 36 个，新增 `layout` 与 `curve`（对应 TSX `layout` / `curve`）；使用 `mermaid_view()` builder 的代码无需改动，逐字段字面量需补 `..Default::default()`。
-- 带调色板渲染默认启用 SVG 视觉润色（不透明圆角边标签药丸、流程图/状态图节点默认 `6px` 圆角、`1.5px`/`1.25px` 描边、`gantt` 柔和网格、`pie` 标题全图居中、`classDiagram` 成员左边距）并优化默认调色板混色权重。
+- 带调色板渲染默认启用 SVG 视觉润色（不透明圆角边标签药丸、流程图/状态图节点默认 `6px` 圆角、`1.5px`/`1.25px` 描边、`gantt` 柔和网格、`pie` 标题全图居中）并优化默认调色板混色权重。透明模式下边标签药丸只有填充、没有描边，避免相邻标签的药丸边框叠在一起。
+- `--layout shoal` 与 `--curve` / `--node-spacing` / `--layer-spacing` 互斥：Shoal 布局固定间距且不支持曲线，同时传入会以用法错误（退出码 `2`）报错，JSON 与 Worker 请求（无论是否 `strict`）返回 `errorCode: "layout_conflict"`。
+- `MermaidBridge` 的导出入口（`get_svg` / `export_png_base64`）对未知的 `layout` / `curve` 名字直接返回错误，不再静默回落；`<MermaidDiagram>` / `<MermaidViewer>` 的 `layout` / `curve` 属性仍与 `theme` 一致，宽松处理（未知名字回落到 `auto` / 无曲线）。
 
 ### 关于 1.0 前的 API 稳定性
 
-Cargo 的默认版本约束 `"0.8"` 不会自动升级到 0.9.0。升级前请按上面的说明调整 `RenderOptions` / `RenderOptionOverrides` / `MermaidViewProps` 构造，再把依赖版本改为 `"0.9"`。
+`nsh-mermaid` 目前只以 Git tag 发布，尚未上传 crates.io，所以不存在 Cargo 版本约束的自动升级问题：升级就是把 `tag` 从 `0.8.0` 改成 `0.9.0`，再按上面的说明调整 `RenderOptions` / `RenderOptionOverrides` / `MermaidViewProps` 的构造方式。
 
 ## 发现差异怎么办
 

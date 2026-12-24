@@ -304,6 +304,20 @@ fn process_request(req: RenderRequestJson) -> RenderResponseJson {
         None => None,
     };
 
+    // Shoal lays out with fixed spacing and no curve interpolation: accepting these fields next
+    // to it would silently drop them, so the contradiction is reported in both modes.
+    if layout == Some(FlowchartLayout::Shoal)
+        && (curve.is_some() || req.node_spacing.is_some() || req.layer_spacing.is_some())
+    {
+        return RenderResponseJson::failure(
+            id,
+            "`layout: \"shoal\"` has fixed spacing and no curve support, so `curve`, `nodeSpacing` and `layerSpacing` would be ignored: use `layout: \"dagre\"` or `layout: \"auto\"`".to_string(),
+            Some("layout_conflict".to_string()),
+            None,
+            None,
+        );
+    }
+
     let mut overrides = RenderOptionOverrides::default();
     overrides.bg = req.bg;
     overrides.fg = req.fg;
@@ -596,5 +610,34 @@ mod tests {
             read_bounded_line(&mut reader, 1024).expect("read"),
             BoundedLine::Eof
         ));
+    }
+
+    #[test]
+    fn shoal_conflicts_return_layout_conflict_in_both_strict_and_lenient_modes() {
+        for strict in [false, true] {
+            for extra in [
+                serde_json::json!({"curve": "linear"}),
+                serde_json::json!({"nodeSpacing": 40}),
+                serde_json::json!({"layerSpacing": 40}),
+            ] {
+                let mut payload = serde_json::json!({
+                    "id": 7,
+                    "code": "flowchart LR\n  A --> B",
+                    "layout": "shoal",
+                    "strict": strict,
+                });
+                for (k, v) in extra.as_object().unwrap() {
+                    payload
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(k.clone(), v.clone());
+                }
+                let req: RenderRequestJson = serde_json::from_value(payload).unwrap();
+                let resp = handle_request(req);
+                assert!(!resp.ok, "strict={strict} extra={extra} must fail");
+                assert_eq!(resp.error_code.as_deref(), Some("layout_conflict"));
+                assert_eq!(resp.id.unwrap().get(), "7");
+            }
+        }
     }
 }

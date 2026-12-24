@@ -191,6 +191,8 @@ if (caps.png) {
 }
 ```
 
+导出桥对选项是严格校验的：`layout` / `curve` 传入未知名字会直接 reject（不会静默回落），`layout: "shoal"` 与 `curve` / `nodeSpacing` / `layerSpacing` 同时传入也会 reject——Shoal 布局固定间距、不支持曲线，这几项会被忽略。组件属性（`<MermaidDiagram>` / `<MermaidViewer>` 的 `layout` / `curve`）与 `theme` 一致，保持宽松：未知名字回落到 `auto` / 无曲线。
+
 ## 5. NSH Rust 组件（`mermaid_view()`）
 
 ```rust

@@ -85,6 +85,7 @@ render:
       --fg <hex>           primary text color (same rule as --bg)
       --shiki-theme <path> read a VS Code / Shiki theme JSON file for the palette
       --layout <engine>    flowchart layout: auto | shoal | dagre
+                           (shoal has fixed spacing and no curve support)
       --curve <style>      flowchart edge curve: basis | linear | step | step-before |
                            step-after | natural | cardinal | monotone-x | monotone-y
       --node-spacing <px>  horizontal spacing between sibling nodes
@@ -579,6 +580,23 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
             }
         }
     }
+    if layout == Some(FlowchartLayout::Shoal) {
+        // Shoal lays out with fixed spacing and no curve interpolation, so these three would be
+        // accepted and then silently do nothing. Refuse them instead of rendering a diagram the
+        // caller did not ask for.
+        for (present, flag) in [
+            (curve.is_some(), "--curve"),
+            (node_spacing.is_some(), "--node-spacing"),
+            (layer_spacing.is_some(), "--layer-spacing"),
+        ] {
+            if present {
+                return Err(format!(
+                    "`--layout shoal` has fixed spacing and no curve support, so `{flag}` would be ignored: use `--layout dagre` or `--layout auto`\n{}",
+                    usage()
+                ));
+            }
+        }
+    }
     if interactive && format != Format::Svg {
         return Err(format!(
             "`--interactive` only applies to SVG output, not {}",
@@ -777,6 +795,51 @@ mod tests {
         assert!(parse(&["render", "d.mmd"]).is_err());
         // An unknown extension needs a format too.
         assert!(parse(&["render", "d.mmd", "-o", "out.bin"]).is_err());
+    }
+
+    #[test]
+    fn shoal_refuses_the_options_it_would_silently_ignore() {
+        for extra in [
+            vec!["--curve", "linear"],
+            vec!["--node-spacing", "40"],
+            vec!["--layer-spacing", "40"],
+        ] {
+            let mut argv = vec!["render", "d.mmd", "-o", "out.svg", "--layout", "shoal"];
+            argv.extend(extra.iter().copied());
+            assert!(parse(&argv).is_err(), "{argv:?} must be refused");
+        }
+        // Shoal on its own is fine, and so is any of these under dagre / auto.
+        assert!(parse(&["render", "d.mmd", "-o", "out.svg", "--layout", "shoal"]).is_ok());
+        assert!(
+            parse(&[
+                "render",
+                "d.mmd",
+                "-o",
+                "out.svg",
+                "--layout",
+                "dagre",
+                "--curve",
+                "linear",
+                "--node-spacing",
+                "40",
+                "--layer-spacing",
+                "40"
+            ])
+            .is_ok()
+        );
+        assert!(
+            parse(&[
+                "render",
+                "d.mmd",
+                "-o",
+                "out.svg",
+                "--layout",
+                "auto",
+                "--curve",
+                "step-after"
+            ])
+            .is_ok()
+        );
     }
 
     #[test]

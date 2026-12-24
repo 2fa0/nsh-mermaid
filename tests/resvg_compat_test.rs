@@ -174,3 +174,110 @@ fn horizontal_multi_line_interactive_groups_by_category() {
         diagram.svg()
     );
 }
+
+#[test]
+fn class_diagram_members_are_left_aligned_with_default_and_overridable_padding() {
+    let source = concat!(
+        "classDiagram\n",
+        "  class RenderOptions {\n",
+        "    +MermaidTheme theme\n",
+        "    +bool transparent\n",
+        "    +mono(bg, fg)\n",
+        "  }\n",
+    );
+    let out = render_mermaid_uncached(
+        source,
+        &RenderOptions::with_theme(MermaidTheme::GithubLight),
+    )
+    .expect("class diagram should render");
+    let svg = out.svg();
+
+    // Every member/method fallback label is left-aligned at x="0".
+    for label in ["+MermaidTheme theme", "+bool transparent", "+mono(bg, fg)"] {
+        let marker = format!(">{label}</text>");
+        let end = svg
+            .find(&marker)
+            .unwrap_or_else(|| panic!("missing {label}"));
+        let start = svg[..end].rfind("<text").expect("opening text tag");
+        let tag = &svg[start..end];
+        assert!(
+            tag.contains(r#"x="0""#),
+            "expected x=\"0\" for {label}: {tag}"
+        );
+        assert!(
+            tag.contains(r#"text-anchor="start""#),
+            "expected text-anchor=\"start\" for {label}: {tag}"
+        );
+        assert!(
+            !tag.contains("text-anchor:middle"),
+            "inline style must not keep middle anchor for {label}: {tag}"
+        );
+    }
+
+    // Class title remains centered.
+    let title_end = svg.find(">RenderOptions</text>").expect("missing title");
+    let title_start = svg[..title_end].rfind("<text").expect("title tag");
+    let title_tag = &svg[title_start..title_end];
+    assert!(
+        title_tag.contains(r#"text-anchor="middle""#),
+        "class title must stay centered: {title_tag}"
+    );
+
+    // Default class.padding (16px) separates outer border and members-group.
+    let gap = |s: &str| -> f32 {
+        let needle = r#"class="basic label-container outer-path"><path d="M"#;
+        let outer_at = s.find(needle).expect("outer path");
+        let outer_rest = &s[outer_at + needle.len()..];
+        let outer_left: f32 = outer_rest.split(' ').next().unwrap().parse().unwrap();
+        let mem_needle = r#"class="members-group text" transform="translate("#;
+        let mem_at = s.find(mem_needle).expect("members group");
+        let mem_rest = &s[mem_at + mem_needle.len()..];
+        let mem_x: f32 = mem_rest.split(',').next().unwrap().parse().unwrap();
+        mem_x - outer_left
+    };
+    assert!(
+        (gap(svg) - 16.0).abs() < 0.01,
+        "expected default class.padding of 16px, got {}",
+        gap(svg)
+    );
+
+    // Explicit user init directive overrides the default class.padding.
+    let custom_source = format!("%%{{init: {{\"class\": {{\"padding\": 28}}}}}}%%\n{source}");
+    let custom = render_mermaid_uncached(
+        &custom_source,
+        &RenderOptions::with_theme(MermaidTheme::GithubLight),
+    )
+    .expect("custom-padded class diagram should render");
+    assert!(
+        (gap(custom.svg()) - 28.0).abs() < 0.01,
+        "user class.padding must override default, got {}",
+        gap(custom.svg())
+    );
+
+    // Long member on a short-titled class gets calibrated width (> 440px), not Merman's
+    // underestimated Compatibility width (~397px), so it stays inside the right border.
+    let long_source = concat!(
+        "classDiagram\n",
+        "  class A {\n",
+        "    +veryLongMemberName: HashMap~String, Vec~usize~~\n",
+        "  }\n",
+    );
+    let long_out = render_mermaid_uncached(
+        long_source,
+        &RenderOptions::with_theme(MermaidTheme::GithubLight),
+    )
+    .expect("long-member class diagram should render");
+    let needle = r#"class="basic label-container outer-path"><path d="M"#;
+    let outer_at = long_out.svg().find(needle).expect("outer path");
+    let outer_left: f32 = long_out.svg()[outer_at + needle.len()..]
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let box_width = (-outer_left) * 2.0;
+    assert!(
+        box_width > 440.0,
+        "expected calibrated box width > 440px for long member, got {box_width}"
+    );
+}

@@ -105,7 +105,7 @@ nsh-mermaid-cli render diagram.mmd --format unicode
 nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", branch = "main", default-features = false, features = ["fast", "png"] }
 ```
 
-`main` 上的接口不保证向后兼容。各版本的破坏性升级与迁移写法（含 `0.7 -> 0.8` 的 `RenderedDiagram` 访问器与 `AsciiRenderOptions::limits` 变更）见 [CHANGELOG.md](../CHANGELOG.md)。
+`main` 上的接口不保证向后兼容。各版本的破坏性升级与迁移写法（含 `0.8 -> 0.9` 的 `#[non_exhaustive]` 选项结构体、`layout` / `curve` 字段与 NSH `0.11` 升级，以及 `0.7 -> 0.8` 的 `RenderedDiagram` 访问器变更）见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## XY 图、主题 JSON 与浏览器换肤（0.4.0 起）
 

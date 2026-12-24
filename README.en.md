@@ -30,7 +30,7 @@ Requires **Rust 1.97+**. `rust-version` is a package-level declaration that Carg
 | Use case | Install | Guide |
 | --- | --- | --- |
 | **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.9.0` | [NSH Integration Guide](docs/nsh.md) |
-| **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { version = "0.8", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
+| **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
 | **Standalone CLI / worker** (terminal preview, CI export, Go / Python / Node.js) | Download [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) or `--features "fast,cli,png"` | [CLI & Worker Guide](docs/cli.md) |
 
 - **`resvg`-safe by default**: Uses `SvgPipeline::resvg_safe()` (no `<foreignObject>`), pure-Rust sRGB color mixing, automatic `viewBox` padding, and transparent canvas support.
@@ -101,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> **Upgrading from 0.7 to 0.8**: `RenderedDiagram` exposes `svg()`, `width()`, and `height()` accessors and generates Data URIs on demand via `to_data_uri()`; `AsciiRenderOptions` adds a `limits` field. See [CHANGELOG.md](CHANGELOG.md) for details.
+> **Upgrading from 0.8 to 0.9**: `RenderOptions` and `RenderOptionOverrides` are now `#[non_exhaustive]` and add `layout` / `curve` fields; `MermaidViewProps` grows to 36 fields; NSH dependency bumps to `0.11`. `--layout shoal` conflicts with curve/spacing options, and `MermaidBridge` export methods strictly validate `layout` / `curve`. See [CHANGELOG.md](CHANGELOG.md) for details.
 
 > PNG export (`png` feature), terminal ASCII/Unicode, Shiki theme JSON, XY charts, and render budgets: [docs/quickstart-rust.md](docs/quickstart-rust.md).
 
@@ -151,7 +151,7 @@ Also supports **Mono Mode** (derive a full palette from just `bg` + `fg`) and di
 - [CLI & Worker Guide](docs/cli.md): prebuilt downloads, file/pipe options, NDJSON worker, `strict` diagnostic mode
 - [Compatibility Matrix](docs/compatibility.md): diagram coverage, runnable samples, visual checks, font notes
 - [AI Agent Skill (SKILL.md)](SKILL.md): integration routing, copy-paste snippets, and constraints for AI coding agents
-- [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.7 -> 0.8`)
+- [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.8 -> 0.9`, `0.7 -> 0.8`)
 
 ### Feature Flags
 

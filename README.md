@@ -30,7 +30,7 @@
 | 使用场景 | 安装方式 | 详细文档 |
 | --- | --- | --- |
 | **NSH 原生应用 / AI 对话界面**（`<MermaidViewer>`、`<TextView>`、流式防抖、SVG/PNG 导出） | `nsh add github:2fa0/nsh-mermaid@0.9.0` | [NSH 集成指南](docs/nsh.md) |
-| **纯 Rust 无头库**（SVG、Data URI、PNG、终端 Unicode/ASCII） | `nsh-mermaid = { version = "0.8", default-features = false, features = ["fast"] }` | [Rust 快速开始](docs/quickstart-rust.md) |
+| **纯 Rust 无头库**（SVG、Data URI、PNG、终端 Unicode/ASCII） | `nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0", default-features = false, features = ["fast"] }` | [Rust 快速开始](docs/quickstart-rust.md) |
 | **独立 CLI / 跨语言 Worker**（命令行导出、Go / Python / Node.js 调用） | 下载 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 或 `--features "fast,cli,png"` | [CLI 与 Worker 指南](docs/cli.md) |
 
 - **默认兼容 `resvg`**：采用 `SvgPipeline::resvg_safe()` 避免 `<foreignObject>`，纯 Rust sRGB 混色，自动扩展 `viewBox` 防裁切，支持透明画布。
@@ -101,7 +101,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> **从 0.7 升级到 0.8**：`RenderedDiagram` 改为通过 `svg()` / `width()` / `height()` 访问内容与尺寸，Data URI 改为按需调用 `to_data_uri()`；`AsciiRenderOptions` 新增 `limits` 字段。详见[升级指南](CHANGELOG.md)。
+> **从 0.8 升级到 0.9**：`RenderOptions` 与 `RenderOptionOverrides` 标记 `#[non_exhaustive]` 并新增 `layout` / `curve` 字段；`MermaidViewProps` 扩到 36 个字段；NSH 依赖升到 `0.11`。`--layout shoal` 与曲线/间距互斥，`MermaidBridge` 导出入口严格校验 `layout` / `curve`。详见[升级指南](CHANGELOG.md)。
 
 > PNG 导出（`png` feature）、终端 ASCII/Unicode、Shiki 主题 JSON、XY Chart 与资源预算配置见 [Rust 快速开始](docs/quickstart-rust.md)。
 
@@ -151,7 +151,7 @@ nsh-mermaid-cli --worker
 - [CLI 与 Worker 指南](docs/cli.md)：预编译下载、文件/管道参数、NDJSON Worker 与 `strict` 诊断协议
 - [兼容性清单](docs/compatibility.md)：图表类型覆盖、样例矩阵、人工视觉对照与字体说明
 - [AI Agent 接入技能（SKILL.md）](SKILL.md)：面向 AI 编程助手的快速接入路由、代码模板与约束清单
-- [变更记录与升级指南](CHANGELOG.md)：各版本变更与破坏性升级迁移说明（含 `0.7 -> 0.8`）
+- [变更记录与升级指南](CHANGELOG.md)：各版本变更与破坏性升级迁移说明（含 `0.8 -> 0.9`、`0.7 -> 0.8`）
 
 ### Cargo Features
 

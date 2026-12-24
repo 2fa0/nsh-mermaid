@@ -8,7 +8,9 @@ use svgtypes::Color;
 pub use merman::OperationControl;
 use merman::model::MermaidConfig;
 use merman::svg::SvgPipeline;
-use merman::{LayoutBackend, PrepareSourceRequest, PreparedSource, Renderer, SvgRequest};
+use merman::{
+    LayoutBackend, PrepareSourceRequest, PreparedSource, Renderer, SvgEnvironment, SvgRequest,
+};
 
 use crate::cache;
 pub use crate::cache::clear_render_cache;
@@ -414,8 +416,19 @@ fn render_mermaid_uncached_internal(
         )?;
     }
 
+    let rendered_family = detect_diagram_type(rendered_source);
+    // Attach the calibrated sans-serif text measurer directly on the request environment BEFORE
+    // `with_pipeline`: `render_prepared_svg_data` uses `request`'s environment rather than
+    // `RendererBuilder`'s ergonomic default, and `with_environment` replaces the whole struct.
+    // Merman's Compatibility heuristic underestimates sans-serif ASCII advances (e.g. a-z at
+    // 0.43em vs ~0.55em), causing long class members to overflow right under resvg.
+    let request = if rendered_family == DiagramType::Class {
+        SvgRequest::default().with_environment(class_svg_environment())
+    } else {
+        SvgRequest::default()
+    };
     // NSH rasterizes with resvg, which drops HTML labels in foreignObject.
-    let request = SvgRequest::default().with_pipeline(SvgPipeline::resvg_safe());
+    let request = request.with_pipeline(SvgPipeline::resvg_safe());
     #[cfg(feature = "fast")]
     let request = {
         let prefer_shoal = match options.layout {
@@ -457,7 +470,6 @@ fn render_mermaid_uncached_internal(
         opaque_background(config.get_str("themeVariables.background"), fallback)
     });
     let active_palette = palette.as_ref().filter(|_| uses_palette);
-    let rendered_family = detect_diagram_type(rendered_source);
     let declarations = if active_palette.is_some()
         && (options.color_mode == SvgColorMode::CssVars
             || matches!(rendered_family, DiagramType::C4 | DiagramType::Journey))
@@ -757,6 +769,10 @@ fn cancelled_error(cancelled: merman::OperationCancelled) -> RenderError {
     }
 }
 
+/// Default internal padding (px) for `classDiagram` boxes. Merman defaults to `12`, which is
+/// tight when `resvg` renders system sans-serif slightly wider than Merman's built-in metrics.
+const DEFAULT_CLASS_PADDING: f64 = 16.0;
+
 fn renderer_with_defaults(
     options: &RenderOptions,
     palette: Option<&ResolvedPalette>,
@@ -769,7 +785,13 @@ fn renderer_with_defaults(
         .filter(|size| size.is_finite() && *size > 0.0);
     let theme_defaults = render_config_json(options, palette);
     let uses_default_edges = options.limits.max_edges == Some(DEFAULT_MAX_EDGES);
-    if theme_defaults.is_none() && font_size.is_none() && !use_dagre && uses_default_edges {
+    let has_class_padding = family == DiagramType::Class;
+    if theme_defaults.is_none()
+        && font_size.is_none()
+        && !use_dagre
+        && uses_default_edges
+        && !has_class_padding
+    {
         return Ok(None);
     }
 
@@ -779,6 +801,9 @@ fn renderer_with_defaults(
         ),
         None => MermaidConfig::empty_object(),
     };
+    if has_class_padding {
+        defaults.set_value("class.padding", serde_json::json!(DEFAULT_CLASS_PADDING));
+    }
     if let Some(size) = font_size {
         defaults.set_value("fontSize", serde_json::json!(size));
         defaults.set_value(
@@ -808,6 +833,17 @@ fn renderer_with_defaults(
     build_renderer(defaults, options.limits.max_edges, use_dagre).map(Some)
 }
 
+fn class_svg_environment() -> SvgEnvironment {
+    SvgEnvironment::default().with_line_width_measurer(|text, style| {
+        measure_calibrated_line_width(
+            text,
+            style.font_size,
+            style.font_family.as_deref(),
+            style.font_weight.as_deref(),
+        )
+    })
+}
+
 fn build_renderer(
     mut defaults: MermaidConfig,
     max_edges: Option<usize>,
@@ -830,6 +866,146 @@ fn build_renderer(
     builder
         .build()
         .map_err(|err| RenderError::Engine(err.to_string()))
+}
+
+/// Estimates single-line CSS pixel width using sans-serif calibrated advances (aligned with
+/// Merman's internal `calibrated_ascii_width` model), keeping zero extra dependencies.
+fn measure_calibrated_line_width(
+    text: &str,
+    font_size: f64,
+    font_family: Option<&str>,
+    font_weight: Option<&str>,
+) -> Option<f64> {
+    if !font_size.is_finite() || font_size < 0.0 {
+        return None;
+    }
+    if text.is_empty() || font_size == 0.0 {
+        return Some(0.0);
+    }
+
+    let monospace = is_monospace_family(font_family);
+    let bold_scale = if !monospace && is_bold_weight(font_weight) {
+        1.06
+    } else {
+        1.0
+    };
+
+    let total_em: f64 = text
+        .chars()
+        .map(|ch| {
+            if ch == '\u{00ad}' || is_zero_width_char(ch) || (ch.is_ascii_control() && ch != '\t') {
+                0.0
+            } else if ch == '\u{00a0}' {
+                if monospace { 0.60 } else { 0.33 }
+            } else if ch.is_ascii() {
+                if monospace {
+                    if ch == '\t' { 1.20 } else { 0.60 }
+                } else {
+                    calibrated_ascii_advance_em(ch as u8)
+                }
+            } else if is_wide_cjk_char(ch) {
+                1.0
+            } else {
+                0.60
+            }
+        })
+        .sum();
+
+    let width = total_em * font_size * bold_scale;
+    (width.is_finite() && width >= 0.0).then_some(width)
+}
+
+const fn calibrated_ascii_advance_em(ch: u8) -> f64 {
+    match ch {
+        b'i' | b'l' => 0.29,
+        b'f' | b'j' | b'r' | b't' => 0.39,
+        b's' => 0.50,
+        b'm' | b'M' => 0.84,
+        b'w' => 0.76,
+        b'a'..=b'z' => 0.55,
+        b'_' | b'J' | b'L' => 0.56,
+        b'I' => 0.29,
+        b'W' => 0.94,
+        b'G' | b'O' | b'Q' => 0.77,
+        b'A'..=b'Z' => 0.69,
+        b' ' | b'-' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b'/' => 0.33,
+        b'\t' => 0.66,
+        b'.' | b',' | b':' | b';' => 0.28,
+        b'+' | b'*' | b'=' | b'\\' | b'^' | b'|' | b'~' => 0.45,
+        b'0'..=b'9' => 0.56,
+        _ => 0.60,
+    }
+}
+
+fn is_monospace_family(font_family: Option<&str>) -> bool {
+    let Some(raw) = font_family else {
+        return false;
+    };
+    for entry in raw.trim().trim_end_matches(';').split(',') {
+        let candidate = entry.trim();
+        if candidate.is_empty()
+            || (candidate.starts_with('"') && candidate.ends_with('"'))
+            || (candidate.starts_with('\'') && candidate.ends_with('\''))
+        {
+            continue;
+        }
+        if candidate.eq_ignore_ascii_case("monospace")
+            || candidate.eq_ignore_ascii_case("ui-monospace")
+        {
+            return true;
+        }
+        if candidate.eq_ignore_ascii_case("sans-serif")
+            || candidate.eq_ignore_ascii_case("serif")
+            || candidate.eq_ignore_ascii_case("cursive")
+            || candidate.eq_ignore_ascii_case("fantasy")
+            || candidate.eq_ignore_ascii_case("system-ui")
+        {
+            return false;
+        }
+    }
+    false
+}
+
+fn is_bold_weight(font_weight: Option<&str>) -> bool {
+    let Some(raw) = font_weight.map(|v| v.trim().trim_end_matches(';')) else {
+        return false;
+    };
+    if raw.eq_ignore_ascii_case("bold") || raw.eq_ignore_ascii_case("bolder") {
+        return true;
+    }
+    raw.parse::<f64>()
+        .ok()
+        .is_some_and(|w| w.is_finite() && w >= 600.0)
+}
+
+fn is_zero_width_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x200B..=0x200F
+            | 0x20D0..=0x20FF
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0xFEFF
+    )
+}
+
+fn is_wide_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x20000..=0x2FFFD
+            | 0x30000..=0x3FFFD
+    )
 }
 
 /// Convenience wrapper rendering with a [`MermaidTheme`] preset and default options (cached).
@@ -1061,5 +1237,54 @@ mod tests {
             0,
             "success, cancel, timeout, and limit errors must never invoke fallback diagnose parse"
         );
+    }
+
+    #[test]
+    fn calibrated_line_width_handles_proportional_bold_mono_cjk_and_invalid_sizes() {
+        assert_eq!(
+            measure_calibrated_line_width("", 16.0, None, None),
+            Some(0.0)
+        );
+        assert_eq!(
+            measure_calibrated_line_width("abc", 0.0, None, None),
+            Some(0.0)
+        );
+        assert_eq!(measure_calibrated_line_width("abc", -1.0, None, None), None);
+        assert_eq!(
+            measure_calibrated_line_width("abc", f64::NAN, None, None),
+            None
+        );
+
+        let long = measure_calibrated_line_width(
+            "+veryLongMemberName: HashMap<String, Vec<usize>>",
+            16.0,
+            Some("Inter, sans-serif"),
+            None,
+        )
+        .unwrap();
+        assert!(
+            long > 410.0 && long < 425.0,
+            "unexpected calibrated width: {long}"
+        );
+
+        let regular = measure_calibrated_line_width("Abc", 16.0, Some("sans-serif"), None).unwrap();
+        let bold =
+            measure_calibrated_line_width("Abc", 16.0, Some("sans-serif"), Some("700")).unwrap();
+        assert!((bold - regular * 1.06).abs() < 1e-9);
+
+        let mono =
+            measure_calibrated_line_width("iiii", 16.0, Some("JetBrains Mono, monospace"), None)
+                .unwrap();
+        assert!((mono - 4.0 * 0.60 * 16.0).abs() < 1e-9);
+
+        let cjk = measure_calibrated_line_width("中文", 16.0, None, None).unwrap();
+        assert!((cjk - 32.0).abs() < 1e-9);
+
+        let combining = measure_calibrated_line_width("a\u{0301}", 16.0, None, None).unwrap();
+        let base = measure_calibrated_line_width("a", 16.0, None, None).unwrap();
+        assert!((combining - base).abs() < 1e-9);
+
+        let with_cr = measure_calibrated_line_width("a\r", 16.0, None, None).unwrap();
+        assert!((with_cr - base).abs() < 1e-9);
     }
 }

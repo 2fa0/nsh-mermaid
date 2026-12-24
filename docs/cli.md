@@ -86,7 +86,7 @@ nsh-mermaid-cli render flow.mmd -o flow.png --scale 2 --padding 24 --font 'Inter
 
 | 参数 | 取值 | 说明 |
 | --- | --- | --- |
-| `--layout` | `auto` \| `shoal` \| `dagre` | 流程图布局引擎（`auto` 在指定间距或 `--curve` 时自动走 `dagre`） |
+| `--layout` | `auto` \| `shoal` \| `dagre` | 流程图布局引擎（`auto` 在指定间距或 `--curve` 时自动走 `dagre`；`shoal` 固定间距且不支持曲线，与 `--curve` / `--node-spacing` / `--layer-spacing` 互斥） |
 | `--curve` | `basis` \| `linear` \| `step` \| `step-before` \| `step-after` \| `natural` \| `cardinal` \| `monotone-x` \| `monotone-y` | 流程图连线曲线样式 |
 | `--node-spacing` | 正数（px） | 同层相邻节点水平间距 |
 | `--layer-spacing` | 正数（px） | 层级间垂直间距 |
@@ -96,12 +96,12 @@ nsh-mermaid-cli render flow.mmd -o flow.png --scale 2 --padding 24 --font 'Inter
 | `--stroke-width` | 非负数（px） | 覆盖连线与节点描边宽度 |
 | `--border-radius` | 非负数（px） | 覆盖节点矩形圆角半径（传 `0` 可关闭默认圆角） |
 
-单次 JSON 与 Worker 请求同样支持对应的 camelCase 字段（`layout`、`curve`、`nodeSpacing`、`layerSpacing`、`padding`、`font`、`fontSize`、`strokeWidth`、`borderRadius`）。
+单次 JSON 与 Worker 请求同样支持对应的 camelCase 字段（`layout`、`curve`、`nodeSpacing`、`layerSpacing`、`padding`、`font`、`fontSize`、`strokeWidth`、`borderRadius`）。`layout: "shoal"` 与 `curve` / `nodeSpacing` / `layerSpacing` 同时出现时，无论是否 `strict`，都返回 `errorCode: "layout_conflict"`——Shoal 会把这几项静默忽略，所以直接报错。
 
 ### 参数与退出码约束
 
 - **不覆盖已有文件**：目标路径已存在时报错退出，需先删除或更换路径。
-- **格式校验**：`--format` 与 `-o` 扩展名冲突会报错；`--scale` / `--font-file` 仅限 PNG（对 SVG 传 `--scale` 也会报错）；`--color` 仅限终端输出；`--layout` / `--curve` / `--node-spacing` / `--layer-spacing` / `--padding` / `--font` / `--font-size` / `--stroke-width` / `--border-radius` 仅限 SVG / PNG（对 `unicode` / `ascii` 传入会报错）；PNG 字体栈全部未命中时在 `stderr` 提示。
+- **格式校验**：`--format` 与 `-o` 扩展名冲突会报错；`--scale` / `--font-file` 仅限 PNG（对 SVG 传 `--scale` 也会报错）；`--color` 仅限终端输出；`--layout` / `--curve` / `--node-spacing` / `--layer-spacing` / `--padding` / `--font` / `--font-size` / `--stroke-width` / `--border-radius` 仅限 SVG / PNG（对 `unicode` / `ascii` 传入会报错）；`--layout shoal` 与 `--curve` / `--node-spacing` / `--layer-spacing` 同时传入会报错；PNG 字体栈全部未命中时在 `stderr` 提示。
 - **Web 选项校验**：`--interactive` 与 `--css-vars` 仅限 SVG；`--css-vars` 需要带色板的主题（`--theme`、`--bg`/`--fg` 或 `--shiki-theme`）；`--shiki-theme` 与 `--theme` 互斥。
 - **退出码**：`0` 成功、`1` 渲染或 I/O 失败、`2` 用法错误（未知主题与未知参数在读 stdin 前即失败）。
 
@@ -130,5 +130,5 @@ Worker 对每行返回一条响应，空白行返回 `invalid_json`。显式传�
 
 ### `strict` 诊断模式
 
-- 请求传入 `"strict": true` 时，配置错误会显式失败：拼错主题、布局或曲线分别返回 `errorCode: "unknown_theme"`、`"unknown_layout"`、`"unknown_curve"`，超时或取消返回 `errorCode: "render_cancelled"`，源码/产物超限或解析失败会返回稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。CLI 是同步渲染，不会排队，所以 `queue_busy`（对应库里的 `QueueFull` / `QueueTimeout`）只会出现在复用结构化错误的宿主里。
+- 请求传入 `"strict": true` 时，配置错误会显式失败：拼错主题、布局或曲线分别返回 `errorCode: "unknown_theme"`、`"unknown_layout"`、`"unknown_curve"`，超时或取消返回 `errorCode: "render_cancelled"`，源码/产物超限或解析失败会返回稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。`layout: "shoal"` 与 `curve` / `nodeSpacing` / `layerSpacing` 的冲突不受 `strict` 影响，两种模式都返回 `errorCode: "layout_conflict"`。CLI 是同步渲染，不会排队，所以 `queue_busy`（对应库里的 `QueueFull` / `QueueTimeout`）只会出现在复用结构化错误的宿主里。
 - 默认宽松模式下，无法反序列化（如缺少 `code` 或 JSON 损坏）返回 `ok: false` 与 `errorCode: "invalid_json"`；Worker 单行协议上限为 8 MiB，超长行返回 `request_too_large` 并继续处理下一行。

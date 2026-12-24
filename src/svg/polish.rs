@@ -1,7 +1,7 @@
 //! Visual polish post-processing for Merman SVG output:
 //! - Expands edge label background pills with opaque fill so lines never bleed through text
+//! - Left-aligns `classDiagram` member and method labels (`text-anchor="start"`) with `overflow:visible`
 //! - Fixes Gantt chart `stroke="currentColor"` / `fill="#000"` gridlines and tick labels
-//! - Adds left-edge safety padding for `classDiagram` member labels
 //! - Recenters `pie` chart titles over the full diagram (pie + legend) `viewBox`
 //! - Applies subtle default corner rounding and crisp stroke weights on palette-backed renders
 
@@ -16,7 +16,6 @@ use super::{expand_self_closing_root, extract_attr, find_svg_open_tag, format_nu
 
 const EDGE_LABEL_PAD_X: f32 = 8.0;
 const EDGE_LABEL_PAD_Y: f32 = 2.0;
-const CLASS_MEMBER_MIN_X: f32 = 6.0;
 const DEFAULT_NODE_RADIUS: &str = "6";
 
 /// Applies visual polish refinements to a Merman-rendered SVG before CSS-variable conversion
@@ -32,7 +31,7 @@ pub(crate) fn polish_svg(
     let mut out = expanded.into_owned();
 
     // 1. Expand edge label background rects into rounded opaque pills so edge lines never bleed
-    //    through text, and add left-border safety padding for classDiagram member labels.
+    //    through text.
     if out.contains("merman-foreignobject-label-") {
         out = polish_foreignobject_labels(&out, family, palette, transparent);
     }
@@ -123,8 +122,12 @@ fn build_polish_css(
 
 /// Inspects `<g id="merman-foreignobject-label-...">...</g>` blocks produced by Merman's
 /// `SvgPipeline::resvg_safe()`:
-/// - Edge labels: expands the visible backdrop `<rect>` into a rounded opaque pill.
-/// - Class diagram members: nudges left-aligned text away from `x="0"` so it never touches the box border.
+/// - Expands the visible backdrop `<rect>` of edge labels into a rounded opaque pill
+/// - Restores `text-anchor="start"` / `x="0"` on `classDiagram` member & method rows (which
+///   Merman's foreignObject fallback defaults to `text-anchor="middle"`, causing wider system
+///   fonts to spill across the left border)
+///
+/// Every other label block is copied through unchanged.
 fn polish_foreignobject_labels(
     svg: &str,
     family: DiagramType,
@@ -146,8 +149,8 @@ fn polish_foreignobject_labels(
 
         if is_edge_label_block(block) {
             out.push_str(&polish_edge_label_block(block, palette, transparent));
-        } else if family == DiagramType::Class && is_class_member_block(block) {
-            out.push_str(&pad_class_member_block(block));
+        } else if family == DiagramType::Class && is_class_member_label_block(block) {
+            out.push_str(&left_align_class_member_block(block));
         } else {
             out.push_str(block);
         }
@@ -216,16 +219,154 @@ fn is_edge_label_block(block: &str) -> bool {
     })
 }
 
-fn is_class_member_block(block: &str) -> bool {
+fn is_class_member_label_block(block: &str) -> bool {
     let Some(classes) = extract_source_classes(block) else {
         return false;
     };
-    classes.split_whitespace().any(|token| {
-        matches!(
-            token,
-            "members-group" | "methods-group" | "annotation-group" | "classGroup"
-        )
+    classes
+        .split_whitespace()
+        .any(|token| matches!(token, "members-group" | "methods-group"))
+}
+
+fn is_rtl_text_tag(tag: &str) -> bool {
+    if extract_attr(tag, "direction").is_some_and(|dir| dir.trim().eq_ignore_ascii_case("rtl")) {
+        return true;
+    }
+    extract_attr(tag, "style").is_some_and(|style| {
+        style.split(';').any(|decl| {
+            decl.split_once(':').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("direction") && v.trim().eq_ignore_ascii_case("rtl")
+            })
+        })
     })
+}
+
+/// Rewrites `<text>` (and any positioned `<tspan x="...">`) inside a `classDiagram`
+/// `members-group` / `methods-group` foreignObject fallback block from Merman's default
+/// `text-anchor="middle"` back to `text-anchor="start"` aligned to the group origin (`0` for
+/// LTR, nested `<svg>` width for RTL), ensuring `overflow:visible` so wider system fonts never clip.
+fn left_align_class_member_block(block: &str) -> String {
+    let mut svg_width: Option<String> = None;
+    let mut out = String::with_capacity(block.len() + 32);
+    let mut cursor = 0;
+
+    let mut work_block = std::borrow::Cow::Borrowed(block);
+    if let Some((open_start, open_end)) = find_svg_open_tag(block) {
+        let svg_tag = &block[open_start..=open_end];
+        if let Some(w) = extract_attr(svg_tag, "width") {
+            let trimmed = w.trim();
+            let numeric = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+            if let Ok(v) = numeric.parse::<f32>()
+                && v.is_finite()
+                && v >= 0.0
+            {
+                svg_width = Some(format_num(v));
+            }
+        }
+        // Nested `<svg>` defaults to `overflow:hidden` per SVG spec, so enforce `overflow:visible`
+        // whether `overflow` was omitted, set via presentation attribute, or set in inline `style`.
+        let overflow_attr = extract_attr(svg_tag, "overflow");
+        let has_visible_attr =
+            overflow_attr.is_some_and(|v| v.trim().eq_ignore_ascii_case("visible"));
+        let style_attr = extract_attr(svg_tag, "style");
+        let style_overflow = style_attr.and_then(|style| {
+            style.split(';').rev().find_map(|decl| {
+                let (k, v) = decl.split_once(':')?;
+                k.trim().eq_ignore_ascii_case("overflow").then(|| v.trim())
+            })
+        });
+        let has_visible_style = style_overflow.is_some_and(|v| v.eq_ignore_ascii_case("visible"));
+        let needs_attr_fix = overflow_attr.is_some() && !has_visible_attr;
+        let needs_style_fix = match style_overflow {
+            Some(_) => !has_visible_style,
+            None => !has_visible_attr,
+        };
+        if needs_attr_fix || needs_style_fix {
+            let mut updated_svg = svg_tag.to_owned();
+            if needs_attr_fix {
+                updated_svg = upsert_attr(&updated_svg, "overflow", "visible");
+            }
+            if needs_style_fix {
+                let new_style = match style_attr {
+                    Some(style) => upsert_inline_style_prop(style, "overflow", "visible"),
+                    None => "overflow:visible".to_owned(),
+                };
+                updated_svg = upsert_attr(&updated_svg, "style", &new_style);
+            }
+            let mut owned = String::with_capacity(block.len() + 32);
+            owned.push_str(&block[..open_start]);
+            owned.push_str(&updated_svg);
+            owned.push_str(&block[open_end + 1..]);
+            work_block = std::borrow::Cow::Owned(owned);
+        }
+    }
+
+    let src = work_block.as_ref();
+    let mut current_target_x = "0";
+    while cursor < src.len() {
+        let next_text = src[cursor..].find("<text");
+        let next_tspan = src[cursor..].find("<tspan");
+        let (rel, is_text) = match (next_text, next_tspan) {
+            (Some(t), Some(s)) if t < s => (t, true),
+            (Some(t), None) => (t, true),
+            (_, Some(s)) => (s, false),
+            (None, None) => break,
+        };
+        let start = cursor + rel;
+        let tag_len = if is_text { 5 } else { 6 };
+        let next_byte = src.as_bytes().get(start + tag_len).copied();
+        if !matches!(next_byte, Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/')) {
+            out.push_str(&src[cursor..start + tag_len]);
+            cursor = start + tag_len;
+            continue;
+        }
+        let Some(end_rel) = src[start..].find('>') else {
+            break;
+        };
+        let end = start + end_rel + 1;
+        let tag = &src[start..end];
+
+        out.push_str(&src[cursor..start]);
+        if is_text {
+            let target_x = if is_rtl_text_tag(tag) {
+                svg_width.as_deref().unwrap_or("0")
+            } else {
+                "0"
+            };
+            current_target_x = target_x;
+            let mut updated = upsert_attr(tag, "x", target_x);
+            updated = upsert_attr(&updated, "text-anchor", "start");
+            if let Some(style) = extract_attr(&updated, "style") {
+                let new_style = upsert_inline_style_prop(style, "text-anchor", "start");
+                updated = upsert_attr(&updated, "style", &new_style);
+            }
+            out.push_str(&updated);
+        } else {
+            let mut updated: Option<String> = None;
+            if extract_attr(tag, "x").is_some() {
+                updated = Some(upsert_attr(tag, "x", current_target_x));
+            }
+            if extract_attr(tag, "text-anchor").is_some() {
+                let base = updated.as_deref().unwrap_or(tag);
+                updated = Some(upsert_attr(base, "text-anchor", "start"));
+            }
+            if let Some(style) = extract_attr(updated.as_deref().unwrap_or(tag), "style")
+                && style.split(';').any(|decl| {
+                    decl.split_once(':')
+                        .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("text-anchor"))
+                })
+            {
+                let new_style = upsert_inline_style_prop(style, "text-anchor", "start");
+                let base = updated.as_deref().unwrap_or(tag);
+                updated = Some(upsert_attr(base, "style", &new_style));
+            }
+            out.push_str(updated.as_deref().unwrap_or(tag));
+        }
+        cursor = end;
+    }
+
+    out.push_str(&src[cursor..]);
+    out
 }
 
 fn extract_source_classes(block: &str) -> Option<&str> {
@@ -379,22 +520,18 @@ fn polish_edge_label_block(
     }
 
     if let Some(palette) = palette {
-        if transparent {
-            updated = upsert_attr(&updated, "fill", &palette.surface);
-            updated = upsert_attr(&updated, "stroke", &palette.inner_stroke);
-            updated = upsert_attr(&updated, "stroke-width", "0.75");
-            if let Some(ref mut style) = inline_style {
-                *style = upsert_inline_style_prop(style, "fill", &palette.surface);
-                *style = upsert_inline_style_prop(style, "stroke", &palette.inner_stroke);
-                *style = upsert_inline_style_prop(style, "stroke-width", "0.75");
-            }
+        // Transparent hosts put the pill on `surface` with no border: two adjacent labels then
+        // merge into one blob instead of stacking their borders on top of each other.
+        let fill = if transparent {
+            &palette.surface
         } else {
-            updated = upsert_attr(&updated, "fill", &palette.bg);
-            updated = upsert_attr(&updated, "stroke", "none");
-            if let Some(ref mut style) = inline_style {
-                *style = upsert_inline_style_prop(style, "fill", &palette.bg);
-                *style = upsert_inline_style_prop(style, "stroke", "none");
-            }
+            &palette.bg
+        };
+        updated = upsert_attr(&updated, "fill", fill);
+        updated = upsert_attr(&updated, "stroke", "none");
+        if let Some(ref mut style) = inline_style {
+            *style = upsert_inline_style_prop(style, "fill", fill);
+            *style = upsert_inline_style_prop(style, "stroke", "none");
         }
     }
 
@@ -407,19 +544,10 @@ fn polish_edge_label_block(
     out.push_str(&updated);
     out.push_str(&block[rect_end..]);
 
-    // Expand the enclosing nested `<svg>` viewport and `viewBox` by the same padding (plus a
-    // small stroke margin in transparent mode) so `resvg` never clips the pill padding, rounded
-    // corners, or border stroke while keeping inner `<text>` coordinates pixel-identical.
-    let stroke_margin = if transparent && palette.is_some() {
-        1.0
-    } else {
-        0.0
-    };
-    expand_nested_svg_viewport(
-        &out,
-        EDGE_LABEL_PAD_X + stroke_margin,
-        EDGE_LABEL_PAD_Y + stroke_margin,
-    )
+    // Expand the enclosing nested `<svg>` viewport and `viewBox` by the same padding so `resvg`
+    // never clips the pill padding or rounded corners while keeping inner `<text>` coordinates
+    // pixel-identical.
+    expand_nested_svg_viewport(&out, EDGE_LABEL_PAD_X, EDGE_LABEL_PAD_Y)
 }
 
 fn expand_nested_svg_viewport(block: &str, pad_x: f32, pad_y: f32) -> String {
@@ -510,41 +638,6 @@ fn parse_viewbox_nums(raw: &str) -> Option<(f32, f32, f32, f32)> {
         return None;
     }
     Some((x, y, w, h))
-}
-
-fn pad_class_member_block(block: &str) -> String {
-    let mut out = String::with_capacity(block.len() + 16);
-    let mut cursor = 0;
-
-    while let Some(rel) = block[cursor..].find("<text") {
-        let start = cursor + rel;
-        let Some(end_rel) = block[start..].find('>') else {
-            break;
-        };
-        let end = start + end_rel + 1;
-        let tag = &block[start..end];
-
-        out.push_str(&block[cursor..start]);
-        let is_centered = extract_attr(tag, "text-anchor")
-            .is_some_and(|anchor| anchor.eq_ignore_ascii_case("middle"));
-        if !is_centered {
-            let current_x = extract_attr(tag, "x")
-                .and_then(|v| v.trim().parse::<f32>().ok())
-                .unwrap_or(0.0);
-            if current_x.is_finite() && current_x < CLASS_MEMBER_MIN_X {
-                let updated = upsert_attr(tag, "x", &format_num(current_x + CLASS_MEMBER_MIN_X));
-                out.push_str(&updated);
-            } else {
-                out.push_str(tag);
-            }
-        } else {
-            out.push_str(tag);
-        }
-        cursor = end;
-    }
-
-    out.push_str(&block[cursor..]);
-    out
 }
 
 /// Replaces `stroke="currentColor"` and `fill="#000"` inside Gantt `.tick` / `.grid` elements
@@ -870,9 +963,10 @@ mod tests {
             true,
             &SvgStyleOptions::default(),
         );
+        // Same padding as the opaque pill: a borderless pill needs no extra stroke margin.
         assert!(
-            transparent.contains(r#"viewBox="-9 -3 76.5 30""#),
-            "transparent mode viewport must include stroke margin: {transparent}"
+            transparent.contains(r#"viewBox="-8 -2 74.5 28""#),
+            "{transparent}"
         );
         assert!(
             transparent.contains(&format!(r#"fill="{}""#, palette.surface)),
@@ -883,8 +977,12 @@ mod tests {
             "inline style fill must also update for resvg: {transparent}"
         );
         assert!(
-            transparent.contains(&format!("stroke:{}", palette.inner_stroke)),
-            "inline style stroke must also update for resvg: {transparent}"
+            transparent.contains(r#"stroke="none""#) && transparent.contains("stroke:none"),
+            "transparent pills stay borderless so adjacent labels do not stack borders: {transparent}"
+        );
+        assert!(
+            !transparent.contains(r#"stroke-width="0.75""#),
+            "no border means no stroke width to keep: {transparent}"
         );
     }
 
@@ -918,12 +1016,22 @@ mod tests {
     }
 
     #[test]
-    fn pads_class_diagram_member_labels_from_left_border() {
+    fn left_aligns_class_member_and_method_labels_without_touching_titles() {
         let svg = concat!(
             r#"<svg viewBox="0 0 200 100"><defs>"#,
-            r#"<g id="merman-foreignobject-label-1"><svg x="0" y="0" width="120" height="24">"#,
-            r#"<text x="0" y="12" data-merman-source-classes="classGroup members-group label">+MermaidTheme theme</text>"#,
-            r#"</svg></g></defs></svg>"#,
+            r#"<g id="merman-foreignobject-label-0"><svg x="0" y="0" width="90" height="24" style="overflow:visible">"#,
+            r#"<text x="45" y="12" text-anchor="middle" style="text-anchor:middle;font-size:16px" data-merman-source-classes="classDiagram root nodes node default label-group text label nodeLabel">RenderOptions</text>"#,
+            r#"</svg></g>"#,
+            r#"<g id="merman-foreignobject-label-1"><svg x="0" y="0" width="120" height="24" style="overflow:hidden">"#,
+            r#"<text x="60" y="12" text-anchor="middle" style="text-anchor:middle;font-size:16px;direction:ltr" direction="ltr" data-merman-source-classes="classDiagram root nodes node default members-group text label nodeLabel">+MermaidTheme theme</text>"#,
+            r#"</svg></g>"#,
+            r#"<g id="merman-foreignobject-label-2"><svg x="0" y="0" width="88" height="24" overflow="hidden">"#,
+            r#"<text x="44" y="12" text-anchor="middle" style="text-anchor:middle;font-size:16px" direction="ltr" data-merman-source-classes="classDiagram root nodes node default methods-group text label nodeLabel"><tspan x="44" y="12" style="font-weight:700">+mono</tspan><tspan>(bg, fg)</tspan></text>"#,
+            r#"</svg></g>"#,
+            r#"<g id="merman-foreignobject-label-3"><svg x="0" y="0" width="80px" height="24">"#,
+            r#"<text x="40" y="12" text-anchor="middle" style="text-anchor:middle;direction:rtl" direction="rtl" data-merman-source-classes="classGroup members-group label">אבג</text>"#,
+            r#"</svg></g>"#,
+            r#"</defs></svg>"#,
         );
         let out = polish_svg(
             svg,
@@ -932,7 +1040,40 @@ mod tests {
             false,
             &SvgStyleOptions::default(),
         );
-        assert!(out.contains(r#"<text x="6" y="12""#), "{out}");
+        // Title stays centered.
+        assert!(
+            out.contains(r#"<text x="45" y="12" text-anchor="middle""#),
+            "class title must stay centered: {out}"
+        );
+        // Member row snaps to x="0", text-anchor="start" (both attr and inline style), overflow:visible.
+        assert!(
+            out.contains(r#"style="overflow:visible""#)
+                && !out.contains("overflow:hidden")
+                && !out.contains(r#"overflow="hidden""#),
+            "class member nested svg must allow overflow: {out}"
+        );
+        assert!(
+            out.contains(r#"width="80px" height="24" style="overflow:visible""#),
+            "nested svg with omitted overflow must also enforce overflow:visible: {out}"
+        );
+        assert!(
+            out.contains(
+                r#"<text x="0" y="12" text-anchor="start" style="text-anchor:start;font-size:16px;direction:ltr" direction="ltr" data-merman-source-classes="classDiagram root nodes node default members-group text label nodeLabel">+MermaidTheme theme</text>"#
+            ),
+            "member label must be left-aligned: {out}"
+        );
+        // Positioned tspan updates x to "0"; unpositioned tspan stays untouched.
+        assert!(
+            out.contains(r#"<tspan x="0" y="12" style="font-weight:700">+mono</tspan><tspan>(bg, fg)</tspan>"#),
+            "method label positioned tspan must align to x=0: {out}"
+        );
+        // RTL member anchors to the right start edge (`width="80px"` -> `80`).
+        assert!(
+            out.contains(
+                r#"<text x="80" y="12" text-anchor="start" style="text-anchor:start;direction:rtl" direction="rtl""#
+            ),
+            "RTL member label must anchor at nested svg width: {out}"
+        );
     }
 
     #[test]

@@ -215,10 +215,16 @@ pub enum SvgColorMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FlowchartLayout {
     /// Uses Merman's fast Shoal layout by default, automatically switching to Dagre when
-    /// custom `node_spacing` / `layer_spacing` or source-level flowchart config is present.
+    /// custom `node_spacing` / `layer_spacing`, a `curve`, or source-level flowchart config is
+    /// present.
     #[default]
     Auto,
     /// Prefers Merman's fast Shoal layout engine (fixed spacing, low latency).
+    ///
+    /// Shoal has no curve interpolation and fixed spacing, so `curve`, `node_spacing` and
+    /// `layer_spacing` are ignored under it. The CLI, the JSON / NDJSON protocol and the
+    /// `MermaidBridge` export entry points reject that combination; the Rust API and the view
+    /// props stay lenient and simply drop those fields.
     Shoal,
     /// Uses Dagre layered layout, which often produces cleaner edge routing and supports
     /// custom `node_spacing` / `layer_spacing`.
