@@ -2,86 +2,86 @@
 
 # nsh-mermaid
 
-**纯 Rust 的 Mermaid 原生图表引擎——输出 SVG、PNG 与终端字符画，零 WebView、零浏览器、零 Node.js**
+**Browserless, pure-Rust Mermaid rendering to `resvg`-safe SVG, PNG, or terminal ASCII — zero WebView, zero Node.js**
 
-专为 [Native Shell (NSH)](https://nsh.dev/) 与 AI Agent 对话界面设计，同时提供纯 Rust 无头库与独立 CLI / Worker。<br/>
-底层基于 [Merman](https://github.com/Latias94/merman)（`0.12.4`），内置受 [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid) 启发的双色主题派生引擎。
+Built for [Native Shell (NSH)](https://nsh.dev/) and AI agent chat UIs, and usable standalone as a headless Rust crate or persistent JSON worker / CLI.<br/>
+Powered by [Merman](https://github.com/Latias94/merman) (`0.12.4`) with a [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid)–inspired two-color theming engine.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/2fa0/nsh-mermaid?label=release)](https://github.com/2fa0/nsh-mermaid/releases)
 [![Release Workflow](https://github.com/2fa0/nsh-mermaid/actions/workflows/release.yml/badge.svg)](https://github.com/2fa0/nsh-mermaid/actions/workflows/release.yml)
 
-**简体中文** · [English](README.en.md)
+[简体中文](README.zh-CN.md) · **English**
 
-[按场景接入](#按场景接入) · [渲染画廊](#渲染画廊) · [快速上手](#快速上手) · [内置主题](#内置主题) · [与 Merman 的关系](#与-merman-的关系) · [文档导航](#文档导航)
+[Pick Your Entry Point](#pick-your-entry-point) · [Gallery](#gallery) · [Quick Start](#quick-start) · [Built-in Themes](#built-in-themes) · [Relation to Merman](#relation-to-merman) · [Documentation](#documentation)
 
 <br/>
 
-![nsh-mermaid 浅色主题、深色主题与终端 ASCII 渲染预览](assets/preview.png)
+![nsh-mermaid light, dark, and terminal ASCII preview](assets/preview.png)
 
 </div>
 
 ---
 
-## 按场景接入
+## Pick Your Entry Point
 
-需要 **Rust 1.97+**。`rust-version` 是整包级声明，Cargo 不能按 feature 降级：只开无头引擎时依赖的最低版本是 1.95，但只要用这份包，构建就会按 1.97 检查。全链路不依赖浏览器或 Node.js：
+Requires **Rust 1.97+**. `rust-version` is a package-level declaration that Cargo cannot lower per feature: the headless-only dependency floor is 1.95, but the package is checked against 1.97. No browser or Node.js runtime:
 
-| 使用场景 | 安装方式 | 详细文档 |
+| Use case | Install | Guide |
 | --- | --- | --- |
-| **NSH 原生应用 / AI 对话界面**（`<MermaidViewer>`、`<TextView>`、流式防抖、SVG/PNG 导出） | `nsh add github:2fa0/nsh-mermaid@0.9.0` | [NSH 集成指南](docs/nsh.md) |
-| **纯 Rust 无头库**（SVG、Data URI、PNG、终端 Unicode/ASCII） | `nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0", default-features = false, features = ["fast"] }` | [Rust 快速开始](docs/quickstart-rust.md) |
-| **独立 CLI / 跨语言 Worker**（命令行导出、Go / Python / Node.js 调用） | 下载 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 或 `--features "fast,cli,png"` | [CLI 与 Worker 指南](docs/cli.md) |
+| **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.9.0` | [NSH Integration Guide](docs/nsh.md) |
+| **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
+| **Standalone CLI / worker** (terminal preview, CI export, Go / Python / Node.js) | Download [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) or `--features "fast,cli,png"` | [CLI & Worker Guide](docs/cli.md) |
 
-- **默认兼容 `resvg`**：采用 `SvgPipeline::resvg_safe()` 避免 `<foreignObject>`，纯 Rust sRGB 混色，自动扩展 `viewBox` 防裁切，支持透明画布。
-- **共享 SVG 与低内存开销**：`RenderedDiagram` 以 `Arc<String>` 共享 SVG 内容，Data URI 改为按需调用 `to_data_uri()` 生成，减少大图复制与缓存占用；组件重绘在仅变更布局尺寸时复用图片源。
-- **面向 AI 流式与高并发**：流式防抖保留上一张有效图；全局有界 `RenderScheduler`（按 `RenderPriority` 出队、合并相同请求、订阅者计数取消、排队超时与结构化 `QueueFull`）；64 条 / 16 MiB 零拷贝 LRU 缓存（`Arc`）与默认 128 KiB / 4 MiB / 24 MP / 500 节点 / 1,000 流程图边 / 2s 的分档资源预算（「Render anyway」升到确认档而不是取消上限），终端渲染同样遵守默认预算与取消控制。
-- **CLI 分档预算与稳定性**：CLI 和 JSON Worker 支持 `--budget default|confirmed|offline`；修复多系列 XY Chart 图例裁切、ANSI16 颜色丢失、非有限样式值与流式单行围栏闭合标识抖动。
-- **自有原生 XY Chart 管线**：`xychart-beta` 走圆角柱、平滑曲线、点阵网格与同色系色板，支持 Web CSS 变量换肤与纯 CSS `:hover` 气泡。
+- **`resvg`-safe by default**: Uses `SvgPipeline::resvg_safe()` (no `<foreignObject>`), pure-Rust sRGB color mixing, automatic `viewBox` padding, and transparent canvas support.
+- **Shared SVG & low memory overhead**: `RenderedDiagram` shares SVG markup behind an `Arc<String>`, encodes Data URIs on demand via `to_data_uri()`, and reuses the submitted image source when only layout bounds change.
+- **Built for AI streaming & concurrency**: Streaming debounce retains the last valid diagram; bounded `RenderScheduler` orders its queue by `RenderPriority`, deduplicates in-flight renders, cancels on last subscriber drop, and reports queue pressure as structured `QueueFull` / `QueueTimeout` errors; 64-entry / 16 MiB zero-copy `Arc` LRU cache with tiered budgets (128 KiB source / 4 MiB SVG / 24 MP canvas / 500 nodes / 1,000 flowchart edges / 2 s by default — "render anyway" raises them, it does not remove them), enforced on terminal rendering too with cancellation support.
+- **CLI budget tiers & stability**: CLI and JSON Worker accept `--budget default|confirmed|offline`; fixes wide multi-series XY chart legend clipping, ANSI16 color loss, non-finite style values, and single-line streaming fence close identity churn.
+- **Native XY Chart pipeline**: Dedicated `xychart-beta` renderer with rounded bars, smooth curves, dot grid, monochromatic series palettes, plus optional CSS-variable web theming and pure-CSS `:hover` tooltips.
 
 ---
 
-## 渲染画廊
+## Gallery
 
-以下全部由 `nsh-mermaid` 纯 Rust 引擎直接产出，支持范围与人工视觉对照记录见 [兼容性清单](docs/compatibility.md)。
+Every image below is rendered directly by `nsh-mermaid` in pure Rust. Coverage, samples, and visual check records live in the [compatibility matrix](docs/compatibility.md).
 
 | | |
 | :---: | :---: |
-| ![时序图（catppuccin-mocha）](assets/gallery/sequence.png)<br/>**Sequence** · `catppuccin-mocha` | ![状态图（dracula）](assets/gallery/state.png)<br/>**State** · `dracula` |
-| ![实体关系图（nord）](assets/gallery/er.png)<br/>**ER** · `nord` | ![类图（github-light）](assets/gallery/class.png)<br/>**Class** · `github-light` |
-| ![饼图（tokyo-night-storm）](assets/gallery/pie.png)<br/>**Pie（分类色板）** · `tokyo-night-storm` | ![甘特图（catppuccin-latte）](assets/gallery/gantt.png)<br/>**Gantt（分类色板）** · `catppuccin-latte` |
+| ![Sequence Diagram (catppuccin-mocha)](assets/gallery/sequence.png)<br/>**Sequence** · `catppuccin-mocha` | ![State Diagram (dracula)](assets/gallery/state.png)<br/>**State** · `dracula` |
+| ![Entity Relationship Diagram (nord)](assets/gallery/er.png)<br/>**ER** · `nord` | ![Class Diagram (github-light)](assets/gallery/class.png)<br/>**Class** · `github-light` |
+| ![Pie Chart (tokyo-night-storm)](assets/gallery/pie.png)<br/>**Pie (Categorical Palette)** · `tokyo-night-storm` | ![Gantt Chart (catppuccin-latte)](assets/gallery/gantt.png)<br/>**Gantt (Categorical Palette)** · `catppuccin-latte` |
 
-多内置主题与仅传双色（`bg: "#0a1628"`、`fg: "#60a5fa"`）的 Mono 模式对比：
+Built-in themes and 2-color Mono Mode (`bg: "#0a1628"`, `fg: "#60a5fa"`):
 
-![多主题与双色 Mono 模式对比](assets/gallery/themes.png)
+![Themes and Mono Mode Showcase](assets/gallery/themes.png)
 
 ---
 
-## 快速上手
+## Quick Start
 
-### 1. NSH 应用（TSX）
+### 1. NSH App (TSX)
 
-在 Markdown 消息中直接渲染可缩放、全屏、复制与导出 SVG / PNG 的图表卡片：
+Drop interactive diagrams (zoom, fullscreen, source view, copy, and on-demand SVG / PNG export) straight into Markdown chat messages or standalone cards:
 
 ```tsx
 import { TextView } from "nsh/base";
 import { MermaidViewer, createMermaidCodeBlockRenderer } from "nsh-mermaid/tsx";
 
-// 方式 A：接入 TextView 自动渲染 Markdown 中的 ```mermaid 代码块
+// Option A: render ```mermaid blocks inside nsh/base <TextView />
 export function MarkdownMessage({ markdown, id }: { markdown: string; id: string }) {
   const renderCodeBlock = createMermaidCodeBlockRenderer({ streamIdPrefix: id });
   return <TextView markdown={markdown} renderCodeBlock={renderCodeBlock} />;
 }
 
-// 方式 B：独立渲染单张图表（默认 theme="auto" 跟随深浅色 + 透明画布）
+// Option B: standalone interactive viewer (theme="auto" + transparent by default)
 export function DiagramCard({ code }: { code: string }) {
   return <MermaidViewer code={code} borderRadius={8} strokeWidth={1.5} />;
 }
 ```
 
-> 完整 Props、流式参数、`MermaidBridge` 按需导出与 Rust `mermaid_view()` 用法见 [NSH 集成指南](docs/nsh.md)。
+> Full TSX props, streaming options, `MermaidBridge` export helpers, and the Rust `mermaid_view()` builder are documented in [docs/nsh.md](docs/nsh.md).
 
-### 2. 纯 Rust 无头引擎
+### 2. Headless Rust Crate
 
 ```toml
 [dependencies]
@@ -93,7 +93,7 @@ use nsh_mermaid::{RenderOptions, render_mermaid};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let diagram = render_mermaid(
-        "flowchart LR\n  A[输入] --> B[渲染] --> C[完成]",
+        "flowchart LR\n  A[Input] --> B[Render] --> C[Done]",
         &RenderOptions::default(),
     )?;
     std::fs::write("diagram.svg", diagram.svg())?;
@@ -101,78 +101,78 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-> **从 0.8 升级到 0.9**：`RenderOptions` 与 `RenderOptionOverrides` 标记 `#[non_exhaustive]` 并新增 `layout` / `curve` 字段；`MermaidViewProps` 扩到 36 个字段；NSH 依赖升到 `0.11`。`--layout shoal` 与曲线/间距互斥，`MermaidBridge` 导出入口严格校验 `layout` / `curve`。详见[升级指南](CHANGELOG.md)。
+> **Upgrading from 0.8 to 0.9**: `RenderOptions` and `RenderOptionOverrides` are now `#[non_exhaustive]` and add `layout` / `curve` fields; `MermaidViewProps` grows to 36 fields; NSH dependency bumps to `0.11`. `--layout shoal` conflicts with curve/spacing options, and `MermaidBridge` export methods strictly validate `layout` / `curve`. See [CHANGELOG.md](CHANGELOG.md) for details.
 
-> PNG 导出（`png` feature）、终端 ASCII/Unicode、Shiki 主题 JSON、XY Chart 与资源预算配置见 [Rust 快速开始](docs/quickstart-rust.md)。
+> PNG export (`png` feature), terminal ASCII/Unicode, Shiki theme JSON, XY charts, and render budgets: [docs/quickstart-rust.md](docs/quickstart-rust.md).
 
-### 3. 独立 CLI 与 NDJSON Worker
+### 3. Standalone CLI & NDJSON Worker
 
 ```bash
-# 导出 SVG / PNG / 终端预览
+# Export SVG, PNG, or terminal preview
 nsh-mermaid-cli render diagram.mmd -o diagram.svg
 nsh-mermaid-cli render diagram.mmd -o diagram.png --scale 2 --theme tokyo-night
 nsh-mermaid-cli render diagram.mmd --format unicode
 
-# 常驻 NDJSON Worker（内置 panic 隔离与进程内 LRU 缓存）
+# Persistent NDJSON worker (panic-isolated with in-process LRU cache)
 nsh-mermaid-cli --worker
 ```
 
-> 五平台压缩包列表、全部参数约束与 `strict` JSON 协议见 [CLI 与 Worker 指南](docs/cli.md)。
+> Platform archives, CLI flags, exit codes, and the `strict` JSON protocol: [docs/cli.md](docs/cli.md).
 
 ---
 
-## 内置主题
+## Built-in Themes
 
-内置 15 套主题、跟随系统深浅色的 `auto`（默认浅色 `tokyo-night-light` / 深色 `tokyo-night`），以及 5 套经典预设（`default`、`dark`、`forest`、`neutral`、`base`）：
+15 curated themes, `auto` (tracks system light/dark with `tokyo-night-light` / `tokyo-night`), and Mermaid's 5 classic presets (`default`, `dark`, `forest`, `neutral`, `base`):
 
-| 浅色主题 | 深色主题 |
+| Light | Dark |
 | --- | --- |
-| `zinc-light`、`github-light`、`tokyo-night-light` | `zinc-dark`、`github-dark`、`tokyo-night`、`tokyo-night-storm` |
-| `catppuccin-latte`、`nord-light`、`solarized-light` | `catppuccin-mocha`、`nord`、`solarized-dark`、`dracula`、`one-dark` |
+| `zinc-light`, `github-light`, `tokyo-night-light` | `zinc-dark`, `github-dark`, `tokyo-night`, `tokyo-night-storm` |
+| `catppuccin-latte`, `nord-light`, `solarized-light` | `catppuccin-mocha`, `nord`, `solarized-dark`, `dracula`, `one-dark` |
 
-同样支持 **Mono 模式**（仅提供 `bg` + `fg` 派生整套配色）与 **Shiki / VS Code 主题直读**（`from_shiki_theme_json` / `fromShikiTheme`）。
+Also supports **Mono Mode** (derive a full palette from just `bg` + `fg`) and direct **VS Code / Shiki theme** loading (`from_shiki_theme_json` / `fromShikiTheme`).
 
 ---
 
-## 与 Merman 的关系
+## Relation to Merman
 
-| 层级 | 职责 |
+| Layer | Responsibility |
 | --- | --- |
-| **Merman** | Mermaid 语法解析、布局计算、基础 SVG 与终端内核 |
-| **`nsh-mermaid`** | 源码预处理与实体解码、主题与分类色板派生、resvg 安全化后处理、原生 XY Chart、缓存与 `RenderScheduler`、NSH 组件与桥接、PNG 导出、CLI |
-| **你的宿主** | 决定渲染时机、布局承载与导出去向 |
+| **Merman** | Mermaid grammar, layout, base SVG, and terminal ASCII core |
+| **`nsh-mermaid`** | Source preprocessing & entity decoding, theming & categorical recoloring, `resvg`-safe post-processing, native XY charts, cache & `RenderScheduler`, NSH components & bridge, PNG export, CLI |
+| **Your host** | When to render, where to display, and where exports go |
 
 ---
 
-## 文档导航
+## Documentation
 
-- [NSH 集成指南](docs/nsh.md)：`<MermaidViewer>`、`<TextView>` 适配、流式渲染、`MermaidBridge`、`mermaid_view()`
-- [Rust 快速开始](docs/quickstart-rust.md)：无头 SVG / PNG / 终端渲染、Shiki 主题、XY Chart、常见问题
-- [CLI 与 Worker 指南](docs/cli.md)：预编译下载、文件/管道参数、NDJSON Worker 与 `strict` 诊断协议
-- [兼容性清单](docs/compatibility.md)：图表类型覆盖、样例矩阵、人工视觉对照与字体说明
-- [AI Agent 接入技能（SKILL.md）](SKILL.md)：面向 AI 编程助手的快速接入路由、代码模板与约束清单
-- [变更记录与升级指南](CHANGELOG.md)：各版本变更与破坏性升级迁移说明（含 `0.8 -> 0.9`、`0.7 -> 0.8`）
+- [NSH Integration Guide](docs/nsh.md): `<MermaidViewer>`, `<TextView>` adapter, streaming, `MermaidBridge`, `mermaid_view()`
+- [Rust Quick Start](docs/quickstart-rust.md): headless SVG / PNG / terminal output, Shiki themes, XY charts, troubleshooting
+- [CLI & Worker Guide](docs/cli.md): prebuilt downloads, file/pipe options, NDJSON worker, `strict` diagnostic mode
+- [Compatibility Matrix](docs/compatibility.md): diagram coverage, runnable samples, visual checks, font notes
+- [AI Agent Skill (SKILL.md)](SKILL.md): integration routing, copy-paste snippets, and constraints for AI coding agents
+- [Changelog & Upgrade Notes](CHANGELOG.md): release history and breaking upgrade guides (including `0.8 -> 0.9`, `0.7 -> 0.8`)
 
-### Cargo Features
+### Feature Flags
 
-| Feature | 默认 | 说明 |
+| Feature | Default | Description |
 | --- | :---: | --- |
-| `nsh` | 是 | NSH 原生组件（`MermaidView` / `mermaid_view()`）与 `MermaidBridge` |
-| `fast` | 是 | Merman 精简 SVG 快速路径，必要时自动回退 Mermaid v12 完整路径 |
-| `cli` | 否 | 构建零 NSH 依赖的 `nsh-mermaid-cli` 二进制 |
-| `png` | 否 | 通过 resvg 光栅化 PNG（`to_png`、CLI `-o *.png`、`MermaidBridge`） |
+| `nsh` | Yes | NSH native components (`MermaidView` / `mermaid_view()`) and `MermaidBridge` |
+| `fast` | Yes | Merman compact SVG fast path with automatic Mermaid v12 fallback |
+| `cli` | No | Standalone zero-NSH `nsh-mermaid-cli` binary |
+| `png` | No | PNG rasterization via `resvg` (`to_png`, CLI `-o *.png`, `MermaidBridge`) |
 
-### 开发与测试
+### Development & Testing
 
 ```bash
-cargo test --no-default-features                     # 纯无头引擎、主题与 ASCII 测试
-cargo test --no-default-features --features fast,cli,png  # PNG 与 CLI 文件模式测试
-cargo test --all-features                            # 全 feature 套件（含 NSH 无窗口引擎测试）
-cd examples/demo && nsh run --target macos           # 运行 macOS 交互式示例应用
+cargo test --no-default-features                     # Headless engine, themes, and ASCII tests
+cargo test --no-default-features --features fast,cli,png  # PNG export and CLI file mode tests
+cargo test --all-features                            # Full suite including headless NSH engine tests
+cd examples/demo && nsh run --target macos           # Run the interactive macOS NSH demo app
 ```
 
 ---
 
-## 开源协议
+## License
 
-基于 [Apache License, Version 2.0](LICENSE) 协议开源。
+Licensed under the [Apache License, Version 2.0](LICENSE).

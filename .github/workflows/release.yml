@@ -123,7 +123,7 @@ jobs:
           else
             strip "$STAGE/nsh-mermaid-cli" || true
           fi
-          cp LICENSE README.md README.en.md USAGE.txt "$STAGE/"
+          cp LICENSE README.md README.zh-CN.md USAGE.txt "$STAGE/"
           mkdir -p "$STAGE/docs"
           cp docs/compatibility.md docs/quickstart-rust.md "$STAGE/docs/"
           cp examples/sample.mmd "$STAGE/"
@@ -136,7 +136,7 @@ jobs:
           $stage = "nsh-mermaid-cli-${{ matrix.target }}"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\nsh-mermaid-cli.exe" "$stage\"
-          Copy-Item "LICENSE", "README.md", "README.en.md", "USAGE.txt" "$stage\"
+          Copy-Item "LICENSE", "README.md", "README.zh-CN.md", "USAGE.txt" "$stage\"
           New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
           Copy-Item "docs\compatibility.md", "docs\quickstart-rust.md" "$stage\docs\"
           Copy-Item "examples\sample.mmd" "$stage\"
