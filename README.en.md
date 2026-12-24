@@ -29,7 +29,7 @@ Requires **Rust 1.97+**. `rust-version` is a package-level declaration that Carg
 
 | Use case | Install | Guide |
 | --- | --- | --- |
-| **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.8.0` | [NSH Integration Guide](docs/nsh.md) |
+| **NSH app / AI chat UI** (`<MermaidViewer>`, `<TextView>`, streaming, SVG/PNG export) | `nsh add github:2fa0/nsh-mermaid@0.9.0` | [NSH Integration Guide](docs/nsh.md) |
 | **Headless Rust crate** (SVG, Data URI, PNG, terminal Unicode/ASCII) | `nsh-mermaid = { version = "0.8", default-features = false, features = ["fast"] }` | [Rust Quick Start](docs/quickstart-rust.md) |
 | **Standalone CLI / worker** (terminal preview, CI export, Go / Python / Node.js) | Download [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) or `--features "fast,cli,png"` | [CLI & Worker Guide](docs/cli.md) |
 
@@ -85,7 +85,7 @@ export function DiagramCard({ code }: { code: string }) {
 
 ```toml
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.8.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0", default-features = false, features = ["fast"] }
 ```
 
 ```rust

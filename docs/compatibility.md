@@ -91,14 +91,14 @@ NSH 应用（需要原生组件和 `theme="auto"` 跟随深浅色）：
 
 ```toml
 [dependencies]
-nsh-mermaid = "0.8"
+nsh-mermaid = "0.9"
 ```
 
 纯 Rust 无头调用（不需要 NSH 运行时；要 PNG 再加 `png`）：
 
 ```toml
 [dependencies]
-nsh-mermaid = { version = "0.8", default-features = false, features = ["fast", "png"] }
+nsh-mermaid = { version = "0.9", default-features = false, features = ["fast", "png"] }
 ```
 
 两段分开写是有意的：同一份 `[dependencies]` 里放两行 `nsh-mermaid` 会重复键，复制过来直接编译失败。
@@ -129,9 +129,15 @@ nsh-mermaid = { version = "0.8", default-features = false, features = ["fast", "
 - `AsciiRenderOptions` 新增公开字段 `limits`（完整结构体字面量需补 `limits: Default::default()`，或改用 `.limits(...)` builder）；终端渲染默认启用 128 KiB 源码 / 1,000 条展开边 / 2 秒预算，新增 `render_mermaid_ascii_controlled()`。
 - CLI 与 JSON 请求新增 `--budget` / `"budget"` 选项（`default` / `confirmed` / `offline`）。
 
+### 0.9.0
+
+- `RenderOptions` 与 `RenderOptionOverrides` 新增 `layout`（`FlowchartLayout`）与 `curve`（`EdgeCurve`）字段，并标记 `#[non_exhaustive]`：外部结构体字面量构造需改用 `Default::default()` 配合 builder 或字段赋值。
+- `MermaidViewProps` 从 34 个字段扩到 36 个，新增 `layout` 与 `curve`（对应 TSX `layout` / `curve`）；使用 `mermaid_view()` builder 的代码无需改动，逐字段字面量需补 `..Default::default()`。
+- 带调色板渲染默认启用 SVG 视觉润色（不透明圆角边标签药丸、流程图/状态图节点默认 `6px` 圆角、`1.5px`/`1.25px` 描边、`gantt` 柔和网格、`pie` 标题全图居中、`classDiagram` 成员左边距）并优化默认调色板混色权重。
+
 ### 关于 1.0 前的 API 稳定性
 
-Cargo 的默认版本约束 `"0.7"` 不会自动升级到 0.8.0。升级前请按上面的说明调整 `RenderedDiagram` 访问方式与 `AsciiRenderOptions` 构造，再把依赖版本改为 `"0.8"`。
+Cargo 的默认版本约束 `"0.8"` 不会自动升级到 0.9.0。升级前请按上面的说明调整 `RenderOptions` / `RenderOptionOverrides` / `MermaidViewProps` 构造，再把依赖版本改为 `"0.9"`。
 
 ## 发现差异怎么办
 

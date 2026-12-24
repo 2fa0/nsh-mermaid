@@ -11,7 +11,7 @@
 在 NSH 应用目录添加依赖：
 
 ```bash
-nsh add github:2fa0/nsh-mermaid@0.8.0
+nsh add github:2fa0/nsh-mermaid@0.9.0
 ```
 
 或在 `nsh.json` 中引用本地源码：

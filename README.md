@@ -29,7 +29,7 @@
 
 | 使用场景 | 安装方式 | 详细文档 |
 | --- | --- | --- |
-| **NSH 原生应用 / AI 对话界面**（`<MermaidViewer>`、`<TextView>`、流式防抖、SVG/PNG 导出） | `nsh add github:2fa0/nsh-mermaid@0.8.0` | [NSH 集成指南](docs/nsh.md) |
+| **NSH 原生应用 / AI 对话界面**（`<MermaidViewer>`、`<TextView>`、流式防抖、SVG/PNG 导出） | `nsh add github:2fa0/nsh-mermaid@0.9.0` | [NSH 集成指南](docs/nsh.md) |
 | **纯 Rust 无头库**（SVG、Data URI、PNG、终端 Unicode/ASCII） | `nsh-mermaid = { version = "0.8", default-features = false, features = ["fast"] }` | [Rust 快速开始](docs/quickstart-rust.md) |
 | **独立 CLI / 跨语言 Worker**（命令行导出、Go / Python / Node.js 调用） | 下载 [GitHub Releases](https://github.com/2fa0/nsh-mermaid/releases) 或 `--features "fast,cli,png"` | [CLI 与 Worker 指南](docs/cli.md) |
 
@@ -85,7 +85,7 @@ export function DiagramCard({ code }: { code: string }) {
 
 ```toml
 [dependencies]
-nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.8.0", default-features = false, features = ["fast"] }
+nsh-mermaid = { git = "https://github.com/2fa0/nsh-mermaid", tag = "0.9.0", default-features = false, features = ["fast"] }
 ```
 
 ```rust
