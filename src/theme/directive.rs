@@ -2,7 +2,7 @@
 
 use std::fmt::{Display, Write as _};
 
-use crate::options::RenderOptions;
+use crate::options::{EdgeCurve, RenderOptions};
 use crate::preprocess::frontmatter_end_offset;
 
 use super::color::{categorical_hexes, mix_hex};
@@ -114,7 +114,7 @@ pub fn palette_to_init_directive(
     node_spacing: Option<f32>,
     layer_spacing: Option<f32>,
 ) -> String {
-    let config = palette_config_json(palette, font, node_spacing, layer_spacing);
+    let config = palette_config_json(palette, font, node_spacing, layer_spacing, None);
     format!("%%{{init: {config}}}%%")
 }
 
@@ -123,6 +123,7 @@ fn palette_config_json(
     font: Option<&str>,
     node_spacing: Option<f32>,
     layer_spacing: Option<f32>,
+    curve: Option<EdgeCurve>,
 ) -> String {
     let categorical = categorical_hexes(&palette.accent, &palette.bg, 12);
     let cat = |index: usize| categorical[index % categorical.len()].as_str();
@@ -136,13 +137,16 @@ fn palette_config_json(
 
     let valid_ns = node_spacing.filter(|v| v.is_finite() && *v > 0.0);
     let valid_ls = layer_spacing.filter(|v| v.is_finite() && *v > 0.0);
-    if valid_ns.is_some() || valid_ls.is_some() {
+    if valid_ns.is_some() || valid_ls.is_some() || curve.is_some() {
         top.nested_object("flowchart", |fc| {
             if let Some(ns) = valid_ns {
                 fc.raw_field("nodeSpacing", ns);
             }
             if let Some(ls) = valid_ls {
                 fc.raw_field("rankSpacing", ls);
+            }
+            if let Some(c) = curve {
+                fc.str_field("curve", c.as_str());
             }
         });
     }
@@ -479,7 +483,7 @@ pub(crate) fn render_config_json(
 ) -> Option<String> {
     let valid_ns = options.node_spacing.filter(|v| v.is_finite() && *v > 0.0);
     let valid_ls = options.layer_spacing.filter(|v| v.is_finite() && *v > 0.0);
-    let has_spacing = valid_ns.is_some() || valid_ls.is_some();
+    let has_flowchart = valid_ns.is_some() || valid_ls.is_some() || options.curve.is_some();
     let effective_theme = options.theme.resolve(false);
 
     if let Some(palette) = palette {
@@ -488,20 +492,24 @@ pub(crate) fn render_config_json(
             options.font.as_deref(),
             options.node_spacing,
             options.layer_spacing,
+            options.curve,
         ))
-    } else if effective_theme == MermaidTheme::Default && options.font.is_none() && !has_spacing {
+    } else if effective_theme == MermaidTheme::Default && options.font.is_none() && !has_flowchart {
         None
     } else {
         let mut out = String::with_capacity(128);
         let mut top = JsonObjBuf::new(&mut out);
         top.str_field("theme", effective_theme.as_str());
-        if has_spacing {
+        if has_flowchart {
             top.nested_object("flowchart", |fc| {
                 if let Some(ns) = valid_ns {
                     fc.raw_field("nodeSpacing", ns);
                 }
                 if let Some(ls) = valid_ls {
                     fc.raw_field("rankSpacing", ls);
+                }
+                if let Some(c) = options.curve {
+                    fc.str_field("curve", c.as_str());
                 }
             });
         }

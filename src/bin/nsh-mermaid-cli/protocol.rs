@@ -8,8 +8,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use nsh_mermaid::diagnostic::resolve_failure_diagnostic;
 use nsh_mermaid::engine::{RenderFailure, render_mermaid_shared_controlled_diagnosed};
 use nsh_mermaid::{
-    MermaidTheme, OperationControl, RenderError, RenderOptionOverrides, RenderOptions,
-    SvgColorMode, from_shiki_theme_json,
+    EdgeCurve, FlowchartLayout, MermaidTheme, OperationControl, RenderError, RenderOptionOverrides,
+    RenderOptions, SvgColorMode, from_shiki_theme_json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -41,6 +41,10 @@ pub struct RenderRequestJson {
     pub node_spacing: Option<f32>,
     #[serde(default)]
     pub layer_spacing: Option<f32>,
+    #[serde(default)]
+    pub layout: Option<String>,
+    #[serde(default)]
+    pub curve: Option<String>,
     #[serde(default)]
     pub font: Option<String>,
     #[serde(default)]
@@ -267,23 +271,59 @@ fn process_request(req: RenderRequestJson) -> RenderResponseJson {
         }
     }
 
-    let options = options.with_overrides(RenderOptionOverrides {
-        bg: req.bg,
-        fg: req.fg,
-        line: req.line,
-        accent: req.accent,
-        muted: req.muted,
-        surface: req.surface,
-        border: req.border,
-        font: req.font,
-        padding: req.padding,
-        node_spacing: req.node_spacing,
-        layer_spacing: req.layer_spacing,
-        custom_css: req.custom_css,
-        stroke_width: req.stroke_width,
-        border_radius: req.border_radius,
-        font_size: req.font_size,
-    });
+    let layout = match req.layout.as_deref() {
+        Some(raw) if strict => match FlowchartLayout::from_name(raw) {
+            Some(layout) => Some(layout),
+            None => {
+                return RenderResponseJson::failure(
+                    id,
+                    format!("Unknown layout `{raw}`"),
+                    Some("unknown_layout".to_string()),
+                    None,
+                    None,
+                );
+            }
+        },
+        Some(raw) => FlowchartLayout::from_name(raw),
+        None => None,
+    };
+    let curve = match req.curve.as_deref() {
+        Some(raw) if strict => match EdgeCurve::from_name(raw) {
+            Some(curve) => Some(curve),
+            None => {
+                return RenderResponseJson::failure(
+                    id,
+                    format!("Unknown curve `{raw}`"),
+                    Some("unknown_curve".to_string()),
+                    None,
+                    None,
+                );
+            }
+        },
+        Some(raw) => EdgeCurve::from_name(raw),
+        None => None,
+    };
+
+    let mut overrides = RenderOptionOverrides::default();
+    overrides.bg = req.bg;
+    overrides.fg = req.fg;
+    overrides.line = req.line;
+    overrides.accent = req.accent;
+    overrides.muted = req.muted;
+    overrides.surface = req.surface;
+    overrides.border = req.border;
+    overrides.font = req.font;
+    overrides.padding = req.padding;
+    overrides.node_spacing = req.node_spacing;
+    overrides.layer_spacing = req.layer_spacing;
+    overrides.layout = layout;
+    overrides.curve = curve;
+    overrides.custom_css = req.custom_css;
+    overrides.stroke_width = req.stroke_width;
+    overrides.border_radius = req.border_radius;
+    overrides.font_size = req.font_size;
+
+    let options = options.with_overrides(overrides);
 
     match render_mermaid_shared_controlled_diagnosed(&req.code, &options, &control) {
         Ok(diagram) => RenderResponseJson::success(id, &diagram),

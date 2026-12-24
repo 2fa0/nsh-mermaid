@@ -5,8 +5,8 @@ use std::path::Path;
 
 use nsh_mermaid::{
     AsciiRenderOptions, ColorMode, DEFAULT_MAX_SOURCE_BYTES, DiagramColors, MermaidTheme,
-    RenderError, RenderOptions, SvgColorMode, from_shiki_theme_json, render_mermaid,
-    render_mermaid_ascii,
+    RenderError, RenderOptionOverrides, RenderOptions, SvgColorMode, from_shiki_theme_json,
+    render_mermaid, render_mermaid_ascii,
 };
 
 use crate::args::{ColorChoice, Format, Input, Output, RenderArgs};
@@ -98,6 +98,17 @@ fn options(args: &RenderArgs) -> Result<RenderOptions, String> {
         }
         _ => RenderOptions::with_theme(args.theme),
     };
+    let mut overrides = RenderOptionOverrides::default();
+    overrides.font = args.font.clone();
+    overrides.padding = args.padding;
+    overrides.node_spacing = args.node_spacing;
+    overrides.layer_spacing = args.layer_spacing;
+    overrides.layout = Some(args.layout);
+    overrides.curve = args.curve;
+    overrides.stroke_width = args.stroke_width;
+    overrides.border_radius = args.border_radius;
+    overrides.font_size = args.font_size;
+
     Ok(options
         .limits(super::args::limits(args.budget))
         .transparent(args.transparent)
@@ -106,7 +117,8 @@ fn options(args: &RenderArgs) -> Result<RenderOptions, String> {
             SvgColorMode::CssVars
         } else {
             SvgColorMode::Resolved
-        }))
+        })
+        .with_overrides(overrides))
 }
 
 /// The palette the command line asked for: a Shiki theme file, or `--bg` / `--fg` overrides.

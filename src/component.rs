@@ -16,7 +16,9 @@ use crate::engine::OperationControl;
 use crate::engine::{RenderedDiagram, cached_mermaid};
 use crate::error::RenderError;
 use crate::layout::{DisplayBounds, display_size};
-use crate::options::{RenderLimits, RenderOptionOverrides, RenderOptions};
+use crate::options::{
+    EdgeCurve, FlowchartLayout, RenderLimits, RenderOptionOverrides, RenderOptions,
+};
 use crate::render_task::{self, RenderPriority, Seq};
 use crate::stream::{Commit, ViewContent, ViewState};
 use crate::theme::MermaidTheme;
@@ -541,6 +543,12 @@ fn view_options(props: &MermaidViewProps) -> RenderOptions {
             padding: props.padding.get(),
             node_spacing: props.node_spacing.get(),
             layer_spacing: props.layer_spacing.get(),
+            layout: props
+                .layout
+                .get()
+                .as_deref()
+                .and_then(FlowchartLayout::from_name),
+            curve: props.curve.get().as_deref().and_then(EdgeCurve::from_name),
             custom_css: props.custom_css.get(),
             stroke_width: props.stroke_width.get(),
             border_radius: props.border_radius.get(),
@@ -779,6 +787,10 @@ pub struct MermaidViewProps {
     pub node_spacing: Prop<Option<f32>>,
     /// Optional vertical spacing between layers / ranks.
     pub layer_spacing: Prop<Option<f32>>,
+    /// Optional flowchart layout engine (`"auto"`, `"shoal"`, or `"dagre"`).
+    pub layout: Prop<Option<String>>,
+    /// Optional flowchart edge curve (`"basis"`, `"linear"`, `"step"`, `"step-after"`, etc.).
+    pub curve: Prop<Option<String>>,
     /// Optional raw CSS rules injected into the SVG `<style>` block.
     pub custom_css: Prop<Option<String>>,
     /// Optional stroke width override (in px) for edges and shapes.
@@ -1208,6 +1220,10 @@ fn parse_bridge_options(raw_json: &str) -> (RenderOptions, f32) {
             padding: f32_opt("padding"),
             node_spacing: f32_opt("nodeSpacing"),
             layer_spacing: f32_opt("layerSpacing"),
+            layout: str_opt("layout")
+                .as_deref()
+                .and_then(FlowchartLayout::from_name),
+            curve: str_opt("curve").as_deref().and_then(EdgeCurve::from_name),
             custom_css: str_opt("customCss"),
             stroke_width: f32_opt("strokeWidth"),
             border_radius: f32_opt("borderRadius"),

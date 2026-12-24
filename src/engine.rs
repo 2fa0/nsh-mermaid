@@ -14,11 +14,13 @@ use crate::cache;
 pub use crate::cache::clear_render_cache;
 use crate::diagnostic::Diagnostic;
 pub use crate::error::RenderError;
-use crate::options::{DEFAULT_MAX_EDGES, RenderLimits, RenderOptions, SvgColorMode};
+use crate::options::{
+    DEFAULT_MAX_EDGES, FlowchartLayout, RenderLimits, RenderOptions, SvgColorMode,
+};
 use crate::preprocess::{DiagramType, detect_diagram_type, parse_input};
 use crate::svg::canvas::try_apply_svg_canvas;
 use crate::svg::{
-    apply_svg_styles, css_vars::apply_css_vars_with_declarations, encode_svg_data_uri,
+    apply_svg_styles, css_vars::apply_css_vars_with_declarations, encode_svg_data_uri, polish_svg,
     recolor_family_defaults, remove_chart_background,
 };
 pub use crate::theme::MermaidTheme;
@@ -316,11 +318,17 @@ fn render_mermaid_uncached_internal(
         }
     }
 
-    let use_dagre = family == DiagramType::Flowchart
-        && [options.node_spacing, options.layer_spacing]
+    let has_dagre_opts = options.curve.is_some()
+        || [options.node_spacing, options.layer_spacing]
             .into_iter()
             .flatten()
             .any(|spacing| spacing.is_finite() && spacing > 0.0);
+    let mut use_dagre = family == DiagramType::Flowchart
+        && match options.layout {
+            FlowchartLayout::Dagre => true,
+            FlowchartLayout::Shoal => false,
+            FlowchartLayout::Auto => has_dagre_opts,
+        };
     let configured = renderer_with_defaults(options, palette.as_ref(), family, use_dagre)?;
     let mut engine = configured.as_ref().unwrap_or_else(|| renderer());
     let mut rendered_source = input.first();
@@ -361,16 +369,41 @@ fn render_mermaid_uncached_internal(
         }
     };
 
-    // A source-owned theme selects its own colors. Keep host font/layout defaults.
-    let source_theme;
-    if palette.is_some()
+    // A source-owned theme selects its own colors (keeping host font/layout defaults), and
+    // source-owned flowchart spacing requires Dagre when layout is Auto.
+    let source_sets_theme = palette.is_some()
         && prepared.metadata().config.get_str("theme").is_some()
-        && prepared.metadata().effective_config.get_str("theme") != Some("base")
-    {
-        let mut source_options = options.clone();
-        source_options.theme = MermaidTheme::Default;
-        source_theme = renderer_with_defaults(&source_options, None, family, use_dagre)?;
-        engine = source_theme.as_ref().unwrap_or_else(|| renderer());
+        && prepared.metadata().effective_config.get_str("theme") != Some("base");
+    let source_sets_fc_spacing = family == DiagramType::Flowchart
+        && options.layout == FlowchartLayout::Auto
+        && !use_dagre
+        && (prepared
+            .metadata()
+            .config
+            .get("flowchart.nodeSpacing")
+            .is_some()
+            || prepared
+                .metadata()
+                .config
+                .get("flowchart.rankSpacing")
+                .is_some());
+    let source_override_engine;
+    if source_sets_theme || source_sets_fc_spacing {
+        if source_sets_fc_spacing {
+            use_dagre = true;
+        }
+        let (override_opts, override_palette) = if source_sets_theme {
+            let mut source_options = options.clone();
+            source_options.theme = MermaidTheme::Default;
+            (source_options, None)
+        } else {
+            (options.clone(), palette.as_ref())
+        };
+        source_override_engine =
+            renderer_with_defaults(&override_opts, override_palette, family, use_dagre)?;
+        engine = source_override_engine
+            .as_ref()
+            .unwrap_or_else(|| renderer());
         prepared = prepare_svg(
             engine,
             rendered_source,
@@ -384,12 +417,21 @@ fn render_mermaid_uncached_internal(
     // NSH rasterizes with resvg, which drops HTML labels in foreignObject.
     let request = SvgRequest::default().with_pipeline(SvgPipeline::resvg_safe());
     #[cfg(feature = "fast")]
-    let request = if !use_dagre && prepared.metadata().config.get("flowchart").is_none() {
-        request
-            .with_auto_output_profile()
-            .with_preferred_shoal_layout()
-    } else {
-        request
+    let request = {
+        let prefer_shoal = match options.layout {
+            FlowchartLayout::Shoal => true,
+            FlowchartLayout::Dagre => false,
+            FlowchartLayout::Auto => {
+                !use_dagre && prepared.metadata().config.get("flowchart").is_none()
+            }
+        };
+        if prefer_shoal {
+            request
+                .with_auto_output_profile()
+                .with_preferred_shoal_layout()
+        } else {
+            request
+        }
     };
     let svg = engine
         .render_prepared_svg_data(&prepared, request, control.clone())
@@ -447,6 +489,13 @@ fn render_mermaid_uncached_internal(
     // base64-encoded and cached.
     check_canvas(width, height, &options.limits)?;
     check_nodes(&svg, &options.limits)?;
+    let svg = polish_svg(
+        &svg,
+        rendered_family,
+        active_palette,
+        options.transparent,
+        &options.svg_style,
+    );
     // Browser-only mode: resolve the renderer's own colors into variables *before* any custom
     // CSS is injected. Scanning afterwards also rewrote hexes a user wrote on purpose and turned
     // hex-like selectors into `var(…)`.

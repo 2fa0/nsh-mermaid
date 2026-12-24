@@ -11,6 +11,8 @@ export {
 } from "./themes";
 export {
   MermaidDiagram,
+  type EdgeCurveName,
+  type FlowchartLayoutName,
   type MermaidDiagramProps,
   type MermaidErrorEvent,
   type MermaidErrorKind,

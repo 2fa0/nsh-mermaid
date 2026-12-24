@@ -3,6 +3,25 @@ import { MermaidView } from "nsh-mermaid";
 
 import type { DiagramColors, MermaidThemeName } from "./themes";
 
+/** Flowchart layout engine selection. */
+export type FlowchartLayoutName = "auto" | "shoal" | "dagre";
+
+/** Flowchart edge curve interpolation style (mirrors Mermaid's `flowchart.curve`). */
+export type EdgeCurveName =
+  | "basis"
+  | "linear"
+  | "step"
+  | "stepBefore"
+  | "stepAfter"
+  | "step-before"
+  | "step-after"
+  | "natural"
+  | "cardinal"
+  | "monotoneX"
+  | "monotoneY"
+  | "monotone-x"
+  | "monotone-y";
+
 /** What a finished render reports: the diagram's natural size in points. */
 export interface MermaidRenderEvent {
   width: number;
@@ -68,6 +87,10 @@ export interface MermaidDiagramProps {
   nodeSpacing?: number;
   /** Vertical spacing between layers / ranks. */
   layerSpacing?: number;
+  /** Flowchart layout engine (`"auto"`, `"shoal"`, or `"dagre"`). */
+  layout?: FlowchartLayoutName;
+  /** Flowchart edge curve style (e.g. `"linear"`, `"step-after"`, `"basis"`). */
+  curve?: EdgeCurveName;
   /** Optional raw CSS rules injected into the SVG `<style>` block. */
   customCss?: string;
   /** Optional stroke width override (in px) for edges and shapes. */
@@ -175,6 +198,8 @@ export function MermaidDiagram(props: MermaidDiagramProps) {
       padding={props.padding}
       nodeSpacing={props.nodeSpacing}
       layerSpacing={props.layerSpacing}
+      layout={props.layout}
+      curve={props.curve}
       customCss={props.customCss}
       strokeWidth={props.strokeWidth}
       borderRadius={props.borderRadius}

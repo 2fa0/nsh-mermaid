@@ -16,18 +16,20 @@ pub use color::{
 pub use presets::MermaidTheme;
 pub use shiki::{ShikiTheme, ShikiTokenColor, from_shiki_theme, from_shiki_theme_json};
 
-/// sRGB mixing weights matching `beautiful-mermaid/src/theme.ts`'s `MIX` table.
+/// sRGB mixing weights tuned for crisp visual hierarchy in both `resvg` rasterization and
+/// browser CSS-variable output (derived from `beautiful-mermaid`'s `MIX` table with stronger
+/// surface, border, and connector contrast).
 pub mod mix {
-    pub const TEXT_SEC: f32 = 0.60;
-    pub const TEXT_MUTED: f32 = 0.40;
-    pub const TEXT_FAINT: f32 = 0.25;
-    pub const LINE: f32 = 0.50;
+    pub const TEXT_SEC: f32 = 0.65;
+    pub const TEXT_MUTED: f32 = 0.45;
+    pub const TEXT_FAINT: f32 = 0.28;
+    pub const LINE: f32 = 0.58;
     pub const ARROW: f32 = 0.85;
-    pub const NODE_FILL: f32 = 0.03;
-    pub const NODE_STROKE: f32 = 0.20;
-    pub const GROUP_HEADER: f32 = 0.05;
-    pub const INNER_STROKE: f32 = 0.12;
-    pub const KEY_BADGE: f32 = 0.10;
+    pub const NODE_FILL: f32 = 0.04;
+    pub const NODE_STROKE: f32 = 0.30;
+    pub const GROUP_HEADER: f32 = 0.07;
+    pub const INNER_STROKE: f32 = 0.18;
+    pub const KEY_BADGE: f32 = 0.12;
 }
 
 /// Two-color foundation plus optional enrichment overrides, modeled after `beautiful-mermaid`'s

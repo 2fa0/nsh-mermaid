@@ -518,11 +518,9 @@ fn render_options_resolve_theme_and_headless_auto_defaults_to_tokyo_night_light(
 fn base_color_overrides_preserve_other_preset_colors() {
     let theme = RenderOptions::with_theme(MermaidTheme::TokyoNight);
     let expected = theme.resolved_palette().unwrap();
-    let overrides = nsh_mermaid::RenderOptionOverrides {
-        bg: Some(expected.bg.clone()),
-        fg: Some(expected.fg.clone()),
-        ..Default::default()
-    };
+    let mut overrides = nsh_mermaid::RenderOptionOverrides::default();
+    overrides.bg = Some(expected.bg.clone());
+    overrides.fg = Some(expected.fg.clone());
     assert_eq!(
         theme.with_overrides(overrides).resolved_palette().unwrap(),
         expected
@@ -540,11 +538,9 @@ fn auto_overrides_inherit_the_palette_after_resolving_appearance() {
     use nsh_mermaid::RenderOptionOverrides;
 
     let light = MermaidTheme::TokyoNightLight.colors().unwrap();
-    let overrides = RenderOptionOverrides {
-        bg: Some(light.bg.clone()),
-        fg: Some(light.fg.clone()),
-        ..Default::default()
-    };
+    let mut overrides = RenderOptionOverrides::default();
+    overrides.bg = Some(light.bg.clone());
+    overrides.fg = Some(light.fg.clone());
     let auto = RenderOptions::with_theme(MermaidTheme::Auto).with_overrides(overrides.clone());
     assert_eq!(auto.resolved_palette().unwrap(), light.resolve());
 

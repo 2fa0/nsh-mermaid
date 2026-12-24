@@ -1,6 +1,7 @@
 import { colorScheme } from "nsh";
 import { MermaidBridge } from "nsh-mermaid";
 
+import type { EdgeCurveName, FlowchartLayoutName } from "./diagram";
 import type { DiagramColors, MermaidThemeName } from "./themes";
 
 /** Native capabilities compiled into the `nsh-mermaid` Rust extension. */
@@ -25,6 +26,8 @@ export interface MermaidExportOptions {
   padding?: number;
   nodeSpacing?: number;
   layerSpacing?: number;
+  layout?: FlowchartLayoutName;
+  curve?: EdgeCurveName;
   customCss?: string;
   strokeWidth?: number;
   borderRadius?: number;

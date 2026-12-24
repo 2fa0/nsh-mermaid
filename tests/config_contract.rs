@@ -28,20 +28,18 @@ fn overrides_and_the_builder_agree_on_every_setting() {
     // Same theme on both sides: `mono()` switches to `base`, and an override on top of another
     // theme keeps that theme's other slots instead of deriving them from bg/fg. That difference
     // is the point of the two APIs, not a mapping bug.
-    let overrides =
-        RenderOptions::with_theme(MermaidTheme::Base).with_overrides(RenderOptionOverrides {
-            bg: Some("#0a1628".into()),
-            fg: Some("#60a5fa".into()),
-            font: Some("Inter, sans-serif".into()),
-            padding: Some(12.0),
-            node_spacing: Some(40.0),
-            layer_spacing: Some(50.0),
-            stroke_width: Some(1.5),
-            border_radius: Some(8.0),
-            font_size: Some(14.0),
-            custom_css: Some("text { letter-spacing: 0.5px; }".into()),
-            ..RenderOptionOverrides::default()
-        });
+    let mut raw_overrides = RenderOptionOverrides::default();
+    raw_overrides.bg = Some("#0a1628".into());
+    raw_overrides.fg = Some("#60a5fa".into());
+    raw_overrides.font = Some("Inter, sans-serif".into());
+    raw_overrides.padding = Some(12.0);
+    raw_overrides.node_spacing = Some(40.0);
+    raw_overrides.layer_spacing = Some(50.0);
+    raw_overrides.stroke_width = Some(1.5);
+    raw_overrides.border_radius = Some(8.0);
+    raw_overrides.font_size = Some(14.0);
+    raw_overrides.custom_css = Some("text { letter-spacing: 0.5px; }".into());
+    let overrides = RenderOptions::with_theme(MermaidTheme::Base).with_overrides(raw_overrides);
 
     let builder = RenderOptions::mono("#0a1628", "#60a5fa")
         .font("Inter, sans-serif")
@@ -61,12 +59,11 @@ fn the_same_palette_reaches_rendering_and_the_terminal() {
     let colors = DiagramColors::mono("#0a1628", "#60a5fa");
 
     // The component path: a theme plus a color override.
+    let mut color_overrides = RenderOptionOverrides::default();
+    color_overrides.bg = Some(colors.bg.clone());
+    color_overrides.fg = Some(colors.fg.clone());
     let component_options =
-        RenderOptions::with_theme(MermaidTheme::Base).with_overrides(RenderOptionOverrides {
-            bg: Some(colors.bg.clone()),
-            fg: Some(colors.fg.clone()),
-            ..RenderOptionOverrides::default()
-        });
+        RenderOptions::with_theme(MermaidTheme::Base).with_overrides(color_overrides);
     // The builder path a Rust caller writes.
     let builder_options = RenderOptions::mono("#0a1628", "#60a5fa");
 

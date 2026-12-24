@@ -211,11 +211,100 @@ pub enum SvgColorMode {
     CssVars,
 }
 
+/// Flowchart layout engine selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FlowchartLayout {
+    /// Uses Merman's fast Shoal layout by default, automatically switching to Dagre when
+    /// custom `node_spacing` / `layer_spacing` or source-level flowchart config is present.
+    #[default]
+    Auto,
+    /// Prefers Merman's fast Shoal layout engine (fixed spacing, low latency).
+    Shoal,
+    /// Uses Dagre layered layout, which often produces cleaner edge routing and supports
+    /// custom `node_spacing` / `layer_spacing`.
+    Dagre,
+}
+
+impl FlowchartLayout {
+    /// Parses a layout engine name (`"auto"`, `"shoal"`, `"dagre"`), case-insensitively.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(Self::Auto),
+            "shoal" => Some(Self::Shoal),
+            "dagre" => Some(Self::Dagre),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase name for CLI, JSON, and config serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Shoal => "shoal",
+            Self::Dagre => "dagre",
+        }
+    }
+}
+
+/// Flowchart edge curve interpolation style (mirrors Mermaid's `flowchart.curve`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EdgeCurve {
+    Basis,
+    Linear,
+    Step,
+    StepBefore,
+    StepAfter,
+    Natural,
+    Cardinal,
+    MonotoneX,
+    MonotoneY,
+}
+
+impl EdgeCurve {
+    /// Parses a Mermaid curve name (case-insensitive; accepts camelCase, kebab-case, or snake_case).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let normalized: String = name
+            .trim()
+            .chars()
+            .filter(|ch| *ch != '-' && *ch != '_' && !ch.is_ascii_whitespace())
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect();
+        match normalized.as_str() {
+            "basis" => Some(Self::Basis),
+            "linear" => Some(Self::Linear),
+            "step" => Some(Self::Step),
+            "stepbefore" => Some(Self::StepBefore),
+            "stepafter" => Some(Self::StepAfter),
+            "natural" => Some(Self::Natural),
+            "cardinal" => Some(Self::Cardinal),
+            "monotonex" => Some(Self::MonotoneX),
+            "monotoney" => Some(Self::MonotoneY),
+            _ => None,
+        }
+    }
+
+    /// Exact Mermaid `flowchart.curve` value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Basis => "basis",
+            Self::Linear => "linear",
+            Self::Step => "step",
+            Self::StepBefore => "stepBefore",
+            Self::StepAfter => "stepAfter",
+            Self::Natural => "natural",
+            Self::Cardinal => "cardinal",
+            Self::MonotoneX => "monotoneX",
+            Self::MonotoneY => "monotoneY",
+        }
+    }
+}
+
 /// Options controlling Mermaid diagram rendering.
 ///
 /// Headless rendering has no host appearance signal: if `theme` is [`MermaidTheme::Auto`],
 /// it defaults to light mode (`TokyoNightLight`) unless resolved explicitly with
 /// [`RenderOptions::resolve_theme`] or [`RenderOptions::resolve_theme_with`].
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderOptions {
     /// Built-in theme preset (`Auto`, any of the 15 `beautiful-mermaid` themes, or 5 classic Mermaid themes).
@@ -233,6 +322,10 @@ pub struct RenderOptions {
     pub node_spacing: Option<f32>,
     /// Optional vertical spacing between layers/ranks (mirrors `beautiful-mermaid`'s `layerSpacing`).
     pub layer_spacing: Option<f32>,
+    /// Flowchart layout engine selection (`Auto`, `Shoal`, or `Dagre`).
+    pub layout: FlowchartLayout,
+    /// Optional flowchart edge curve style (e.g. `EdgeCurve::Linear`, `EdgeCurve::StepAfter`).
+    pub curve: Option<EdgeCurve>,
     /// Custom SVG style overrides (`custom_css`, `stroke_width`, `border_radius`, `font_size`, etc.).
     pub svg_style: SvgStyleOptions,
     /// Emit colors as CSS variables instead of resolved hex (web-only; see [`SvgColorMode`]).
@@ -248,6 +341,7 @@ pub struct RenderOptions {
 
 /// Optional per-request overrides applied onto a [`RenderOptions`] via
 /// [`RenderOptions::with_overrides`]. Shared by UI component props and CLI payloads.
+#[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderOptionOverrides {
     pub bg: Option<String>,
@@ -261,6 +355,8 @@ pub struct RenderOptionOverrides {
     pub padding: Option<f32>,
     pub node_spacing: Option<f32>,
     pub layer_spacing: Option<f32>,
+    pub layout: Option<FlowchartLayout>,
+    pub curve: Option<EdgeCurve>,
     pub custom_css: Option<String>,
     pub stroke_width: Option<f32>,
     pub border_radius: Option<f32>,
@@ -277,6 +373,8 @@ impl Default for RenderOptions {
             padding: None,
             node_spacing: None,
             layer_spacing: None,
+            layout: FlowchartLayout::Auto,
+            curve: None,
             svg_style: SvgStyleOptions::default(),
             color_mode: SvgColorMode::Resolved,
             interactive: false,
@@ -363,6 +461,18 @@ impl RenderOptions {
         if spacing.is_finite() {
             self.layer_spacing = Some(spacing.max(0.0));
         }
+        self
+    }
+
+    /// Selects the flowchart layout engine (`Auto`, `Shoal`, or `Dagre`).
+    pub fn layout(mut self, layout: FlowchartLayout) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// Sets the flowchart edge curve interpolation style.
+    pub fn curve(mut self, curve: EdgeCurve) -> Self {
+        self.curve = Some(curve);
         self
     }
 
@@ -545,6 +655,12 @@ impl RenderOptions {
         }
         if let Some(ls) = overrides.layer_spacing {
             self = self.layer_spacing(ls);
+        }
+        if let Some(layout) = overrides.layout {
+            self = self.layout(layout);
+        }
+        if let Some(curve) = overrides.curve {
+            self = self.curve(curve);
         }
         if let Some(css) = overrides.custom_css {
             self = self.custom_css(css);

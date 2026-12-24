@@ -153,6 +153,8 @@ export function MermaidViewer(props: MermaidViewerProps) {
     padding: props.padding,
     nodeSpacing: props.nodeSpacing,
     layerSpacing: props.layerSpacing,
+    layout: props.layout,
+    curve: props.curve,
     customCss: props.customCss,
     strokeWidth: props.strokeWidth,
     borderRadius: props.borderRadius,
@@ -208,7 +210,7 @@ export function MermaidViewer(props: MermaidViewerProps) {
         flashStatus("PNG exported");
       } else {
         await Clipboard.writeText(pngDataUri);
-        flashStatus("PNG URI copied");
+        flashStatus("PNG data URI copied");
       }
     } catch (err) {
       flashStatus(err instanceof Error ? err.message : "PNG export failed");
@@ -238,17 +240,37 @@ export function MermaidViewer(props: MermaidViewerProps) {
     bypassLimits.set(true);
   };
 
-  const scaledWidth = () => {
+  const fittedBaseSize = (inFullscreen: boolean): { width: number; height: number } | null => {
+    const nat = naturalSize();
+    const baseW = props.width ?? nat?.width;
+    const baseH = props.height ?? nat?.height;
+    if (baseW === undefined || baseH === undefined || baseW <= 0 || baseH <= 0) {
+      return null;
+    }
+    if (inFullscreen || props.fit !== "contain") {
+      return { width: baseW, height: baseH };
+    }
+    let scale = 1;
+    if (props.maxWidth !== undefined && props.maxWidth > 0 && baseW > props.maxWidth) {
+      scale = Math.min(scale, props.maxWidth / baseW);
+    }
+    if (props.maxHeight !== undefined && props.maxHeight > 0 && baseH > props.maxHeight) {
+      scale = Math.min(scale, props.maxHeight / baseH);
+    }
+    return { width: baseW * scale, height: baseH * scale };
+  };
+
+  const scaledWidth = (inFullscreen: boolean) => {
     const z = zoom();
     if (Math.abs(z - 1) < 0.001) return props.width;
-    const base = props.width ?? naturalSize()?.width;
+    const base = fittedBaseSize(inFullscreen)?.width ?? props.width ?? naturalSize()?.width;
     return base !== undefined ? base * z : undefined;
   };
 
-  const scaledHeight = () => {
+  const scaledHeight = (inFullscreen: boolean) => {
     const z = zoom();
     if (Math.abs(z - 1) < 0.001) return props.height;
-    const base = props.height ?? naturalSize()?.height;
+    const base = fittedBaseSize(inFullscreen)?.height ?? props.height ?? naturalSize()?.height;
     return base !== undefined ? base * z : undefined;
   };
 
@@ -258,41 +280,52 @@ export function MermaidViewer(props: MermaidViewerProps) {
     return (props.streamVersion ?? 0) + retries;
   };
 
-  const renderDiagramSurface = (inFullscreen: boolean) => (
-    <Scroll horizontal class={inFullscreen ? "flex-1" : undefined}>
-      <MermaidDiagram
-        code={props.code}
-        theme={props.theme}
-        lightTheme={props.lightTheme}
-        darkTheme={props.darkTheme}
-        colors={props.colors}
-        font={props.font}
-        transparent={props.transparent}
-        padding={props.padding}
-        nodeSpacing={props.nodeSpacing}
-        layerSpacing={props.layerSpacing}
-        customCss={props.customCss}
-        strokeWidth={props.strokeWidth}
-        borderRadius={props.borderRadius}
-        fontSize={props.fontSize}
-        width={scaledWidth()}
-        height={scaledHeight()}
-        fit={Math.abs(zoom() - 1) < 0.001 ? props.fit : undefined}
-        maxWidth={inFullscreen ? undefined : props.maxWidth}
-        maxHeight={inFullscreen ? undefined : props.maxHeight}
-        scrollable={false}
-        streaming={props.streaming}
-        streamId={props.streamId}
-        streamVersion={effectiveStreamVersion()}
-        debounceMs={props.debounceMs}
-        showStreamStats={props.showStreamStats}
-        bypassLimits={bypassLimits() || props.bypassLimits}
-        onRender={handleRender}
-        onError={handleError}
-        label={props.label}
-      />
-    </Scroll>
-  );
+  const renderDiagramSurface = (inFullscreen: boolean) => {
+    const horizontal = (
+      <Scroll horizontal class={inFullscreen ? "flex-1" : undefined}>
+        <MermaidDiagram
+          code={props.code}
+          theme={props.theme}
+          lightTheme={props.lightTheme}
+          darkTheme={props.darkTheme}
+          colors={props.colors}
+          font={props.font}
+          transparent={props.transparent}
+          padding={props.padding}
+          nodeSpacing={props.nodeSpacing}
+          layerSpacing={props.layerSpacing}
+          layout={props.layout}
+          curve={props.curve}
+          customCss={props.customCss}
+          strokeWidth={props.strokeWidth}
+          borderRadius={props.borderRadius}
+          fontSize={props.fontSize}
+          width={scaledWidth(inFullscreen)}
+          height={scaledHeight(inFullscreen)}
+          fit={Math.abs(zoom() - 1) < 0.001 ? props.fit : undefined}
+          maxWidth={inFullscreen ? undefined : props.maxWidth}
+          maxHeight={inFullscreen ? undefined : props.maxHeight}
+          scrollable={false}
+          streaming={props.streaming}
+          streamId={props.streamId}
+          streamVersion={effectiveStreamVersion()}
+          debounceMs={props.debounceMs}
+          showStreamStats={props.showStreamStats}
+          bypassLimits={bypassLimits() || props.bypassLimits}
+          onRender={handleRender}
+          onError={handleError}
+          label={props.label}
+        />
+      </Scroll>
+    );
+
+    if (!inFullscreen && props.maxHeight !== undefined && props.maxHeight > 0) {
+      return (
+        <Scroll style={{ maxHeight: props.maxHeight }}>{horizontal}</Scroll>
+      );
+    }
+    return horizontal;
+  };
 
   const renderSourceSurface = () => (
     <Scroll horizontal class="rounded-lg bg-muted p-3">

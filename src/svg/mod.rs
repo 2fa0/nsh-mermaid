@@ -4,12 +4,14 @@
 pub mod base64;
 pub mod canvas;
 pub mod css_vars;
+pub(crate) mod polish;
 pub mod recolor;
 pub mod style;
 
 pub use base64::{encode_base64, encode_svg_data_uri};
 pub use canvas::{SvgViewBox, apply_svg_canvas, extract_svg_dimensions, extract_svg_viewbox};
 pub use css_vars::{apply_css_vars, apply_css_vars_with_colors, apply_css_vars_with_source};
+pub(crate) use polish::polish_svg;
 pub(crate) use recolor::recolor_family_defaults;
 pub use style::{SvgStyleOptions, apply_svg_styles};
 

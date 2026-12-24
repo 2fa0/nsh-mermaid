@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nsh_mermaid::{MermaidTheme, RenderBudget, RenderLimits};
+use nsh_mermaid::{EdgeCurve, FlowchartLayout, MermaidTheme, RenderBudget, RenderLimits};
 
 pub fn parse_budget(value: &str) -> Result<RenderBudget, String> {
     match value {
@@ -84,6 +84,16 @@ render:
       --bg <hex>           canvas background color (implies Mono Mode unless --theme is given)
       --fg <hex>           primary text color (same rule as --bg)
       --shiki-theme <path> read a VS Code / Shiki theme JSON file for the palette
+      --layout <engine>    flowchart layout: auto | shoal | dagre
+      --curve <style>      flowchart edge curve: basis | linear | step | step-before |
+                           step-after | natural | cardinal | monotone-x | monotone-y
+      --node-spacing <px>  horizontal spacing between sibling nodes
+      --layer-spacing <px> vertical spacing between layers / ranks
+      --padding <px>       canvas margin around the diagram
+      --font <family>      font family override
+      --font-size <px>     base label font size override
+      --stroke-width <px>  edge and node border stroke width override
+      --border-radius <px> node rectangle corner radius override
       --interactive        SVG only: hover tooltips on native XY charts
       --css-vars           SVG only: emit CSS variables for browser-side theme switching
       --transparent        omit the opaque canvas backdrop{transparent}
@@ -110,6 +120,9 @@ pub enum StdinMode {
 }
 
 /// What this invocation should do.
+// One `Command` is built per process and dropped after the run, so the size of the
+// `RenderArgs` variant costs nothing worth the indirection of boxing it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Help,
@@ -214,6 +227,24 @@ pub struct RenderArgs {
     pub fg: Option<String>,
     /// VS Code / Shiki theme JSON file (`--shiki-theme`).
     pub shiki_theme: Option<PathBuf>,
+    /// Flowchart layout engine (`--layout`).
+    pub layout: FlowchartLayout,
+    /// Flowchart edge curve (`--curve`).
+    pub curve: Option<EdgeCurve>,
+    /// Horizontal spacing between sibling nodes (`--node-spacing`).
+    pub node_spacing: Option<f32>,
+    /// Vertical spacing between layers / ranks (`--layer-spacing`).
+    pub layer_spacing: Option<f32>,
+    /// Canvas margin around the diagram (`--padding`).
+    pub padding: Option<f32>,
+    /// Font family override (`--font`).
+    pub font: Option<String>,
+    /// Base label font size override (`--font-size`).
+    pub font_size: Option<f32>,
+    /// Edge and node border stroke width override (`--stroke-width`).
+    pub stroke_width: Option<f32>,
+    /// Node rectangle corner radius override (`--border-radius`).
+    pub border_radius: Option<f32>,
     /// `--interactive`: hover tooltips on native XY charts.
     pub interactive: bool,
     /// `--css-vars`: emit CSS variables instead of resolved hex.
@@ -294,6 +325,15 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
     let mut bg: Option<String> = None;
     let mut fg: Option<String> = None;
     let mut shiki_theme: Option<PathBuf> = None;
+    let mut layout: Option<FlowchartLayout> = None;
+    let mut curve: Option<EdgeCurve> = None;
+    let mut node_spacing: Option<f32> = None;
+    let mut layer_spacing: Option<f32> = None;
+    let mut padding: Option<f32> = None;
+    let mut font: Option<String> = None;
+    let mut font_size: Option<f32> = None;
+    let mut stroke_width: Option<f32> = None;
+    let mut border_radius: Option<f32> = None;
     let mut interactive = false;
     let mut css_vars = false;
     let mut font_files = Vec::new();
@@ -376,6 +416,54 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
             "--shiki-theme" => {
                 index += 1;
                 shiki_theme = Some(PathBuf::from(value(index, arg)?));
+            }
+            "--layout" => {
+                index += 1;
+                let raw = value(index, arg)?;
+                layout = Some(FlowchartLayout::from_name(raw).ok_or_else(|| {
+                    format!(
+                        "unknown layout `{raw}`: use auto, shoal or dagre\n{}",
+                        usage()
+                    )
+                })?);
+            }
+            "--curve" => {
+                index += 1;
+                let raw = value(index, arg)?;
+                curve = Some(EdgeCurve::from_name(raw).ok_or_else(|| {
+                    format!(
+                        "unknown curve `{raw}`: use basis, linear, step, step-before, step-after, natural, cardinal, monotone-x or monotone-y\n{}",
+                        usage()
+                    )
+                })?);
+            }
+            "--node-spacing" => {
+                index += 1;
+                node_spacing = Some(parse_positive_f32(value(index, arg)?, "--node-spacing")?);
+            }
+            "--layer-spacing" => {
+                index += 1;
+                layer_spacing = Some(parse_positive_f32(value(index, arg)?, "--layer-spacing")?);
+            }
+            "--padding" => {
+                index += 1;
+                padding = Some(parse_nonneg_f32(value(index, arg)?, "--padding")?);
+            }
+            "--font" => {
+                index += 1;
+                font = Some(value(index, arg)?.clone());
+            }
+            "--font-size" => {
+                index += 1;
+                font_size = Some(parse_positive_f32(value(index, arg)?, "--font-size")?);
+            }
+            "--stroke-width" => {
+                index += 1;
+                stroke_width = Some(parse_nonneg_f32(value(index, arg)?, "--stroke-width")?);
+            }
+            "--border-radius" => {
+                index += 1;
+                border_radius = Some(parse_nonneg_f32(value(index, arg)?, "--border-radius")?);
             }
             "--interactive" => interactive = true,
             "--css-vars" => css_vars = true,
@@ -471,6 +559,26 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
     if format != Format::Png && !font_files.is_empty() {
         return Err("`--font-file` only applies to PNG output".to_string());
     }
+    if format.is_terminal() {
+        for (present, flag) in [
+            (layout.is_some(), "--layout"),
+            (curve.is_some(), "--curve"),
+            (node_spacing.is_some(), "--node-spacing"),
+            (layer_spacing.is_some(), "--layer-spacing"),
+            (padding.is_some(), "--padding"),
+            (font.is_some(), "--font"),
+            (font_size.is_some(), "--font-size"),
+            (stroke_width.is_some(), "--stroke-width"),
+            (border_radius.is_some(), "--border-radius"),
+        ] {
+            if present {
+                return Err(format!(
+                    "`{flag}` only applies to SVG/PNG output, not {}",
+                    format_name(format)
+                ));
+            }
+        }
+    }
     if interactive && format != Format::Svg {
         return Err(format!(
             "`--interactive` only applies to SVG output, not {}",
@@ -520,10 +628,39 @@ fn parse_render(args: &[String]) -> Result<RenderArgs, String> {
         bg,
         fg,
         shiki_theme,
+        layout: layout.unwrap_or(FlowchartLayout::Auto),
+        curve,
+        node_spacing,
+        layer_spacing,
+        padding,
+        font,
+        font_size,
+        stroke_width,
+        border_radius,
         interactive,
         css_vars,
         font_files,
     })
+}
+
+fn parse_positive_f32(raw: &str, flag: &str) -> Result<f32, String> {
+    let parsed = raw
+        .parse::<f32>()
+        .map_err(|_| format!("`{flag}` is not a number: `{raw}`"))?;
+    if !parsed.is_finite() || parsed <= 0.0 {
+        return Err(format!("`{flag}` must be a finite positive number"));
+    }
+    Ok(parsed)
+}
+
+fn parse_nonneg_f32(raw: &str, flag: &str) -> Result<f32, String> {
+    let parsed = raw
+        .parse::<f32>()
+        .map_err(|_| format!("`{flag}` is not a number: `{raw}`"))?;
+    if !parsed.is_finite() || parsed < 0.0 {
+        return Err(format!("`{flag}` must be a finite non-negative number"));
+    }
+    Ok(parsed)
 }
 
 /// Accepts `#rrggbb`, `#rgb` or the bare digits: the same colors the theme API takes.
@@ -648,6 +785,24 @@ mod tests {
         assert!(parse(&["render", "d.mmd", "-o", "out.svg", "--color", "ansi16"]).is_err());
         assert!(parse(&["render", "d.mmd", "-o", "out.svg", "--font-file", "f.ttf"]).is_err());
         assert!(parse(&["render", "d.mmd", "-o", "out.svg", "--theme", "typo"]).is_err());
+        assert!(parse(&["render", "d.mmd", "--format", "ascii", "--layout", "dagre"]).is_err());
+        assert!(
+            parse(&[
+                "render", "d.mmd", "--format", "unicode", "--curve", "linear"
+            ])
+            .is_err()
+        );
+        assert!(
+            parse(&[
+                "render",
+                "d.mmd",
+                "--format",
+                "ascii",
+                "--border-radius",
+                "4"
+            ])
+            .is_err()
+        );
         let Command::Render(args) = parse(&[
             "render",
             "d.mmd",

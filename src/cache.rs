@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::engine::RenderedDiagram;
-use crate::options::{RenderOptions, SvgColorMode};
+use crate::options::{EdgeCurve, FlowchartLayout, RenderOptions, SvgColorMode};
 use crate::theme::{DiagramColors, MermaidTheme};
 
 /// Maximum number of rendered diagrams retained in the in-memory LRU cache.
@@ -60,6 +60,8 @@ struct ComparableKey<'a> {
     padding_bits: Option<u32>,
     node_spacing_bits: Option<u32>,
     layer_spacing_bits: Option<u32>,
+    layout: FlowchartLayout,
+    curve: Option<EdgeCurve>,
     custom_css: Option<&'a str>,
     stroke_width_bits: Option<u32>,
     border_radius_bits: Option<u32>,
@@ -84,6 +86,8 @@ fn comparable_key<'a>(source: &'a str, options: &'a RenderOptions) -> Comparable
         padding_bits: options.padding.map(canonical_f32_bits),
         node_spacing_bits: options.node_spacing.map(canonical_f32_bits),
         layer_spacing_bits: options.layer_spacing.map(canonical_f32_bits),
+        layout: options.layout,
+        curve: options.curve,
         custom_css: style.custom_css.as_deref(),
         stroke_width_bits: style.stroke_width.map(canonical_f32_bits),
         border_radius_bits: style.border_radius.map(canonical_f32_bits),

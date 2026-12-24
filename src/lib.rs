@@ -101,8 +101,8 @@ pub use options::{
     CONFIRMED_MAX_CANVAS_PIXELS, CONFIRMED_MAX_EDGES, CONFIRMED_MAX_NODES,
     CONFIRMED_MAX_SOURCE_BYTES, CONFIRMED_MAX_SVG_BYTES, CONFIRMED_TIMEOUT,
     DEFAULT_MAX_CANVAS_PIXELS, DEFAULT_MAX_EDGES, DEFAULT_MAX_NODES, DEFAULT_MAX_SOURCE_BYTES,
-    DEFAULT_MAX_SVG_BYTES, DEFAULT_PADDING, DEFAULT_TIMEOUT, RenderBudget, RenderLimits,
-    RenderOptionOverrides, RenderOptions, SvgColorMode,
+    DEFAULT_MAX_SVG_BYTES, DEFAULT_PADDING, DEFAULT_TIMEOUT, EdgeCurve, FlowchartLayout,
+    RenderBudget, RenderLimits, RenderOptionOverrides, RenderOptions, SvgColorMode,
 };
 #[cfg(feature = "png")]
 pub use png::{MAX_PIXELS, PngError, PngOptions};

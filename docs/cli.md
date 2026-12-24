@@ -64,6 +64,10 @@ nsh-mermaid-cli render chart.mmd --format svg --bg '#0a1628' --fg '#60a5fa'
 nsh-mermaid-cli render chart.mmd --format svg --shiki-theme ./tokyo-night.json
 nsh-mermaid-cli render chart.mmd --format svg --theme tokyo-night --css-vars
 nsh-mermaid-cli render chart.mmd --format svg --interactive
+
+# 流程图布局、连线曲线与排版样式覆盖（SVG / PNG）
+nsh-mermaid-cli render flow.mmd -o flow.svg --layout dagre --curve monotone-x --node-spacing 56 --layer-spacing 64
+nsh-mermaid-cli render flow.mmd -o flow.png --scale 2 --padding 24 --font 'Inter' --font-size 14 --stroke-width 1.5 --border-radius 8
 ```
 
 ### 选择渲染预算
@@ -78,10 +82,26 @@ nsh-mermaid-cli render chart.mmd --format svg --interactive
 
 只对可信输入使用 `offline`。宿主若接收外部 JSON，应自行限制可选档位。三个档位都保留 30 秒协作式超时。终端输出也遵守源码、超时和流程图边数限制。分组连线按展开后的边数计算。各档位均保留 Merman 的终端布局工作量限制和原生 XY 终端图的画布限制。文件模式最多读取 512 KiB 原始输入，JSON 单次请求或 Worker 每行最多 8 MiB，PNG 导出最多 1600 万像素。
 
+### 布局与样式覆盖参数（仅 SVG / PNG）
+
+| 参数 | 取值 | 说明 |
+| --- | --- | --- |
+| `--layout` | `auto` \| `shoal` \| `dagre` | 流程图布局引擎（`auto` 在指定间距或 `--curve` 时自动走 `dagre`） |
+| `--curve` | `basis` \| `linear` \| `step` \| `step-before` \| `step-after` \| `natural` \| `cardinal` \| `monotone-x` \| `monotone-y` | 流程图连线曲线样式 |
+| `--node-spacing` | 正数（px） | 同层相邻节点水平间距 |
+| `--layer-spacing` | 正数（px） | 层级间垂直间距 |
+| `--padding` | 非负数（px） | 画布外边距 |
+| `--font` | 字体名 | 覆盖默认字体族 |
+| `--font-size` | 正数（px） | 覆盖基础标签字号 |
+| `--stroke-width` | 非负数（px） | 覆盖连线与节点描边宽度 |
+| `--border-radius` | 非负数（px） | 覆盖节点矩形圆角半径（传 `0` 可关闭默认圆角） |
+
+单次 JSON 与 Worker 请求同样支持对应的 camelCase 字段（`layout`、`curve`、`nodeSpacing`、`layerSpacing`、`padding`、`font`、`fontSize`、`strokeWidth`、`borderRadius`）。
+
 ### 参数与退出码约束
 
 - **不覆盖已有文件**：目标路径已存在时报错退出，需先删除或更换路径。
-- **格式校验**：`--format` 与 `-o` 扩展名冲突会报错；`--scale` / `--font-file` 仅限 PNG（对 SVG 传 `--scale` 也会报错）；`--color` 仅限终端输出；PNG 字体栈全部未命中时在 `stderr` 提示。
+- **格式校验**：`--format` 与 `-o` 扩展名冲突会报错；`--scale` / `--font-file` 仅限 PNG（对 SVG 传 `--scale` 也会报错）；`--color` 仅限终端输出；`--layout` / `--curve` / `--node-spacing` / `--layer-spacing` / `--padding` / `--font` / `--font-size` / `--stroke-width` / `--border-radius` 仅限 SVG / PNG（对 `unicode` / `ascii` 传入会报错）；PNG 字体栈全部未命中时在 `stderr` 提示。
 - **Web 选项校验**：`--interactive` 与 `--css-vars` 仅限 SVG；`--css-vars` 需要带色板的主题（`--theme`、`--bg`/`--fg` 或 `--shiki-theme`）；`--shiki-theme` 与 `--theme` 互斥。
 - **退出码**：`0` 成功、`1` 渲染或 I/O 失败、`2` 用法错误（未知主题与未知参数在读 stdin 前即失败）。
 
@@ -110,5 +130,5 @@ Worker 对每行返回一条响应，空白行返回 `invalid_json`。显式传�
 
 ### `strict` 诊断模式
 
-- 请求传入 `"strict": true` 时，配置错误会显式失败：拼错主题返回 `errorCode: "unknown_theme"`，超时或取消返回 `errorCode: "render_cancelled"`，源码/产物超限或解析失败会返回稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。CLI 是同步渲染，不会排队，所以 `queue_busy`（对应库里的 `QueueFull` / `QueueTimeout`）只会出现在复用结构化错误的宿主里。
+- 请求传入 `"strict": true` 时，配置错误会显式失败：拼错主题、布局或曲线分别返回 `errorCode: "unknown_theme"`、`"unknown_layout"`、`"unknown_curve"`，超时或取消返回 `errorCode: "render_cancelled"`，源码/产物超限或解析失败会返回稳定错误码及可映射回原文的 `line` / `column`（先按原文解析，失败才重试实体解码，前置空行、CRLF 与中文均按原文行列计算）。CLI 是同步渲染，不会排队，所以 `queue_busy`（对应库里的 `QueueFull` / `QueueTimeout`）只会出现在复用结构化错误的宿主里。
 - 默认宽松模式下，无法反序列化（如缺少 `code` 或 JSON 损坏）返回 `ok: false` 与 `errorCode: "invalid_json"`；Worker 单行协议上限为 8 MiB，超长行返回 `request_too_large` 并继续处理下一行。
