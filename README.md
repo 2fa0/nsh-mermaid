@@ -5,7 +5,7 @@
 **Browserless, pure-Rust Mermaid rendering to `resvg`-safe SVG, PNG, or terminal ASCII — zero WebView, zero Node.js**
 
 Built for [Native Shell (NSH)](https://nsh.dev/) and AI agent chat UIs, and usable standalone as a headless Rust crate or persistent JSON worker / CLI.<br/>
-Powered by [Merman](https://github.com/Latias94/merman) (`0.12.4`) with a [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid)–inspired two-color theming engine.
+Powered by [Merman](https://github.com/Latias94/merman) (`0.13.1`) with a [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid)–inspired two-color theming engine.
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/2fa0/nsh-mermaid?label=release)](https://github.com/2fa0/nsh-mermaid/releases)

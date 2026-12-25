@@ -7,7 +7,7 @@ description: Render Mermaid diagrams to resvg-safe SVG, PNG, or terminal ASCII i
 
 **Browserless, pure-Rust Mermaid rendering to `resvg`-safe SVG, PNG, or terminal ASCII — zero WebView, zero Node.js.**
 
-Built for [Native Shell (NSH)](https://nsh.dev/) and AI agent chat UIs, and usable standalone as a headless Rust crate or persistent JSON worker / CLI. Powered by [Merman](https://github.com/Latias94/merman) (`0.12.4`).
+Built for [Native Shell (NSH)](https://nsh.dev/) and AI agent chat UIs, and usable standalone as a headless Rust crate or persistent JSON worker / CLI. Powered by [Merman](https://github.com/Latias94/merman) (`0.13.1`).
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/2fa0/nsh-mermaid/blob/main/LICENSE)
 [![Release](https://img.shields.io/github/v/release/2fa0/nsh-mermaid?label=release)](https://github.com/2fa0/nsh-mermaid/releases)

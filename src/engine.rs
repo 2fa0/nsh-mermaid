@@ -9,7 +9,7 @@ pub use merman::OperationControl;
 use merman::model::MermaidConfig;
 use merman::svg::SvgPipeline;
 use merman::{
-    LayoutBackend, PrepareSourceRequest, PreparedSource, Renderer, SvgEnvironment, SvgRequest,
+    LayoutBackend, PrepareSourceRequest, PreparedSource, Renderer, SvgEnvironment,
 };
 
 use crate::cache;
@@ -372,26 +372,18 @@ fn render_mermaid_uncached_internal(
     };
 
     // A source-owned theme selects its own colors (keeping host font/layout defaults), and
-    // source-owned flowchart spacing requires Dagre when layout is Auto.
+    // source-owned flowchart config (spacing, curve, etc.) uses Dagre as the site default when
+    // layout is Auto (an explicit source `flowchart.layout` still takes precedence).
     let source_sets_theme = palette.is_some()
         && prepared.metadata().config.get_str("theme").is_some()
         && prepared.metadata().effective_config.get_str("theme") != Some("base");
-    let source_sets_fc_spacing = family == DiagramType::Flowchart
+    let source_sets_fc_config = family == DiagramType::Flowchart
         && options.layout == FlowchartLayout::Auto
         && !use_dagre
-        && (prepared
-            .metadata()
-            .config
-            .get("flowchart.nodeSpacing")
-            .is_some()
-            || prepared
-                .metadata()
-                .config
-                .get("flowchart.rankSpacing")
-                .is_some());
+        && prepared.metadata().config.get("flowchart").is_some();
     let source_override_engine;
-    if source_sets_theme || source_sets_fc_spacing {
-        if source_sets_fc_spacing {
+    if source_sets_theme || source_sets_fc_config {
+        if source_sets_fc_config {
             use_dagre = true;
         }
         let (override_opts, override_palette) = if source_sets_theme {
@@ -417,35 +409,15 @@ fn render_mermaid_uncached_internal(
     }
 
     let rendered_family = detect_diagram_type(rendered_source);
-    // Attach the calibrated sans-serif text measurer directly on the request environment BEFORE
-    // `with_pipeline`: `render_prepared_svg_data` uses `request`'s environment rather than
-    // `RendererBuilder`'s ergonomic default, and `with_environment` replaces the whole struct.
-    // Merman's Compatibility heuristic underestimates sans-serif ASCII advances (e.g. a-z at
-    // 0.43em vs ~0.55em), causing long class members to overflow right under resvg.
-    let request = if rendered_family == DiagramType::Class {
-        SvgRequest::default().with_environment(class_svg_environment())
-    } else {
-        SvgRequest::default()
-    };
+    // Start from the renderer's default request so it inherits the active profile (`Auto` +
+    // Shoal preference under `fast`, or `MermaidV12Parity` without `fast`).
+    // `with_environment` preserves profile and layout preferences in Merman 0.13.1.
+    let mut request = engine.default_svg_request();
+    if rendered_family == DiagramType::Class {
+        request = request.with_environment(class_svg_environment());
+    }
     // NSH rasterizes with resvg, which drops HTML labels in foreignObject.
     let request = request.with_pipeline(SvgPipeline::resvg_safe());
-    #[cfg(feature = "fast")]
-    let request = {
-        let prefer_shoal = match options.layout {
-            FlowchartLayout::Shoal => true,
-            FlowchartLayout::Dagre => false,
-            FlowchartLayout::Auto => {
-                !use_dagre && prepared.metadata().config.get("flowchart").is_none()
-            }
-        };
-        if prefer_shoal {
-            request
-                .with_auto_output_profile()
-                .with_preferred_shoal_layout()
-        } else {
-            request
-        }
-    };
     let svg = engine
         .render_prepared_svg_data(&prepared, request, control.clone())
         .map_err(engine_error)?;
@@ -853,10 +825,13 @@ fn build_renderer(
         "maxEdges",
         serde_json::json!(effective_max_edges(max_edges)),
     );
-    let builder = Renderer::builder().with_site_config(defaults);
+    // Apply profile presets before site overrides (per Merman 0.13 builder precedence).
     #[cfg(feature = "fast")]
-    let builder = builder.fast_defaults();
-    // The default flowchart layout uses fixed spacing in Merman 0.12.4.
+    let builder = Renderer::builder().fast_defaults();
+    #[cfg(not(feature = "fast"))]
+    let builder = Renderer::builder().parity_v12_defaults();
+    let builder = builder.with_site_config(defaults);
+    // Shoal uses fixed spacing and does not support custom curves or Dagre spacing.
     // A source-owned backend still takes precedence over this site default.
     let builder = if use_dagre {
         builder.with_default_layout(LayoutBackend::Dagre)

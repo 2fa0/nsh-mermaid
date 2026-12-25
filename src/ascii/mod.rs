@@ -4,8 +4,8 @@
 //! 16-color, 256-color, 24-bit TrueColor ANSI, or HTML `<span>` colorization derived from any
 //! [`MermaidTheme`] or [`DiagramColors`].
 //!
-//! Merman's terminal renderer draws flowcharts, state, sequence, class, ER, pie, gantt,
-//! mindmap and XY charts; other types report an error rather than a partial drawing.
+//! Merman 0.13's terminal renderer covers all 35 built-in diagram families (34 diagrammatic +
+//! `info` as structured text), while XY charts use our dedicated native terminal renderer first.
 
 pub mod ansi;
 pub mod canvas;

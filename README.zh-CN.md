@@ -5,7 +5,7 @@
 **纯 Rust 的 Mermaid 原生图表引擎——输出 SVG、PNG 与终端字符画，零 WebView、零浏览器、零 Node.js**
 
 专为 [Native Shell (NSH)](https://nsh.dev/) 与 AI Agent 对话界面设计，同时提供纯 Rust 无头库与独立 CLI / Worker。<br/>
-底层基于 [Merman](https://github.com/Latias94/merman)（`0.12.4`），内置受 [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid) 启发的双色主题派生引擎。
+底层基于 [Merman](https://github.com/Latias94/merman)（`0.13.1`），内置受 [`beautiful-mermaid`](https://github.com/lukilabs/beautiful-mermaid) 启发的双色主题派生引擎。
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/2fa0/nsh-mermaid?label=release)](https://github.com/2fa0/nsh-mermaid/releases)

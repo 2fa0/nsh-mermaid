@@ -2,6 +2,16 @@
 
 语义化版本。`0.4.0` 是破坏性升级：`MermaidViewProps` 从 23 个字段扩到 31 个，`ViewState::content` 改为接收 `&Commit`。`0.5.0` 同样是破坏性升级：`ViewContent::Diagram` 与 `ViewState` 改为持有 `Arc<RenderedDiagram>`。`0.6.0` 是破坏性升级：`RenderError` 细分超限/超时/取消变体，`MermaidViewProps` 从 33 个字段扩到 34 个。`0.7.0` 是破坏性升级：`RenderError` 与 `RenderLimits` 标为 `#[non_exhaustive]`。`0.8.0` 是破坏性升级：`RenderedDiagram` 字段改为只读访问器并按需生成 Data URI，`AsciiRenderOptions` 新增 `limits` 字段。`0.9.0` 是破坏性升级：`RenderOptions` 与 `RenderOptionOverrides` 新增 `layout` / `curve` 字段并标为 `#[non_exhaustive]`，`MermaidViewProps` 从 34 个字段扩到 36 个，NSH 依赖升到 `0.11`（`nsh` 要求 `>=0.11`）。
 
+## Unreleased
+
+### 破坏性变更与迁移
+
+- **依赖升级到 Merman 0.13.1**：`merman` 从 `0.12.4` 升到 `0.13.1`（显式启用 `ascii`、`layout-dagre`、`parity-svg`，默认移除 EPL-2.0 ELK 与 `rough-svg`，并随上游清理 `rustybuzz` RUSTSEC-2026-0206 及非 math `ttf-parser` RUSTSEC-2026-0192）。因公开 API 重新导出了 `merman::OperationControl`，且默认移除了 ELK / `rough-svg`，此变更将在下一主/次版本发布。
+
+### 新增与变更
+
+- **Merman 0.13.1 渲染管线适配**：Compact SVG 与终端 ASCII/Unicode 扩展至全 35 种图表（含新增 JSON/YAML 与 `c4-beta`）；`engine.rs` 切换为 `fast_defaults()` / `parity_v12_defaults()` + `engine.default_svg_request()` 路径，且 `FlowchartLayout::Auto` 检测到源码含任意 `flowchart` 配置时自动使用 Dagre 作为站点默认布局。
+
 ## 0.9.0 — 2026-12-24
 
 ### 破坏性变更与迁移

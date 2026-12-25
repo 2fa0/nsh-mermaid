@@ -47,7 +47,7 @@ fn canonical_f32_bits(value: f32) -> u32 {
 /// resolved value merged those two renders and the second request got the first one's canvas.
 ///
 /// Most `limits` remain excluded because they are re-checked against the cached output on hit.
-/// `max_edges` is enforced by Merman during flowchart parsing and Merman 0.12.4 does not expose
+/// `max_edges` is enforced by Merman during flowchart parsing and Merman 0.13 does not expose
 /// an exact expanded edge count on `PreparedSource`, so `max_edges` is part of the cache key to
 /// guarantee a strict edge budget can never receive a diagram admitted only by a looser budget.
 #[derive(Debug, PartialEq, Eq, Hash)]
